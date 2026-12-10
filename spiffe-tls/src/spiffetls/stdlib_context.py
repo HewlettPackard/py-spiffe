@@ -43,18 +43,20 @@ SOFTWARE.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import ssl
+import warnings
 from socket import socket as socket_cls
 from socket import timeout
-from typing import TYPE_CHECKING, Literal, MutableSequence, TypeAlias, overload
+from typing import TYPE_CHECKING, Callable, Literal, MutableSequence, TypeAlias, overload
 
 import OpenSSL.SSL
 from cryptography import x509
 from OpenSSL import SSL, crypto
 
 from spiffe.workloadapi.x509_source import X509Source
-from spiffetls.context import create_ssl_context
+from spiffetls._context_generation import FollowSource, build_context
 from spiffetls import util
 
 if TYPE_CHECKING:
@@ -225,6 +227,7 @@ class WrappedSocket:
         connection: OpenSSL.SSL.Connection,
         socket: socket_cls,
         suppress_ragged_eofs: bool = True,
+        context_supplier: Callable[[], OpenSSL.SSL.Context] | None = None,
     ) -> None:
         """Initialize a wrapped socket.
 
@@ -232,12 +235,15 @@ class WrappedSocket:
             connection: The OpenSSL Connection to wrap.
             socket: The underlying socket.
             suppress_ragged_eofs: Whether to suppress ragged EOF errors.
+            context_supplier: Returns the SSL context that accept() uses for each new
+                connection. Without it, accept() uses the connection's own context.
         """
         self.connection = connection
         self.socket = socket
         self.suppress_ragged_eofs = suppress_ragged_eofs
         self._io_refs = 0
         self._closed = False
+        self._context_supplier = context_supplier
 
     def fileno(self) -> int:
         """Return the socket's file descriptor."""
@@ -468,13 +474,38 @@ class WrappedSocket:
             A tuple of (wrapped socket, address).
         """
         client_socket, address = self.socket.accept()
-        cnx = OpenSSL.SSL.Connection(self.connection.get_context(), client_socket)
+        # A listener of a context that follows its source accepts with the current one.
+        supplier = self._context_supplier
+        context = supplier() if supplier else self.connection.get_context()
+        cnx = OpenSSL.SSL.Connection(context, client_socket)
         cnx.set_accept_state()
 
         return WrappedSocket(cnx, client_socket), address
 
 
 WrappedSocket.makefile = socket_cls.makefile  # type: ignore[attr-defined]
+
+
+_NO_UNAUTHENTICATED_SUITES = b":!aNULL:!eNULL"
+
+
+@dataclasses.dataclass(frozen=True)
+class _Settings:
+    """What the caller configured on a SpiffeSSLContext.
+
+    It is applied to every SSL context the SpiffeSSLContext builds, so that a source
+    update never loses a setting.
+    """
+
+    verify_mode: int = _stdlib_to_openssl_verify[ssl.CERT_REQUIRED]
+    verify_flags: int | None = None
+    ciphers: bytes | None = None
+    alpn_protocols: tuple[bytes, ...] | None = None
+    options: int = 0
+    # True once options or a version limit was set: only then are options applied.
+    options_set: bool = False
+    minimum_version: int = ssl.TLSVersion.MINIMUM_SUPPORTED
+    maximum_version: int = ssl.TLSVersion.MAXIMUM_SUPPORTED
 
 
 class SpiffeSSLContext:
@@ -484,13 +515,26 @@ class SpiffeSSLContext:
     ssl.SSLContext while automatically refreshing certificates from an X509Source
     as they rotate.
 
+    Peers are always authenticated as X509-SVIDs against the source's current bundle
+    for their trust domain, unless verify_mode is set to ssl.CERT_NONE. The hostname
+    is not checked and no particular SPIFFE ID is required. Verification has two passes:
+    OpenSSL checks the chain against the context's store, honoring verify_flags, and the
+    chain must then validate against the bundle of the peer's trust domain alone, with
+    default flags. If the source is closed or has failed, handshakes that verify a peer
+    certificate fail. A server with verify_mode ssl.CERT_OPTIONAL still completes
+    handshakes with clients that present no certificate.
+
+    Every source update, and every change of a setting, builds a complete new SSL
+    context from the source's current state and the settings, and replaces the previous
+    one. Sockets wrapped earlier keep the context they were created with.
+
     Example:
         >>> from spiffe import X509Source
         >>> from spiffetls import SpiffeSSLContext
         >>> import httpx
         >>>
         >>> x509_source = X509Source()
-        >>> ctx = SpiffeSSLContext(x509_source, use_system_trusted_cas=True)
+        >>> ctx = SpiffeSSLContext(x509_source)
         >>> client = httpx.Client(verify=ctx)
     """
 
@@ -504,22 +548,28 @@ class SpiffeSSLContext:
 
         Args:
             x509_source: The X509Source providing SPIFFE certificates.
-            use_system_trusted_cas: Whether to also trust system CA certificates.
+            use_system_trusted_cas: Deprecated. It has no effect: system roots never
+                authenticate a peer. Passing True emits a FutureWarning.
             protocol: The SSL/TLS protocol method to use.
         """
+        if use_system_trusted_cas:
+            warnings.warn(
+                'use_system_trusted_cas is deprecated and has no effect: '
+                'system roots never authenticate a peer.',
+                FutureWarning,
+                stacklevel=2,
+            )
+
         self.protocol = protocol
-        self._ctx = create_ssl_context(
-            protocol,
-            x509_source,
-            None,
-            SSL.VERIFY_PEER | SSL.VERIFY_FAIL_IF_NO_PEER_CERT,
-            use_system_trusted_cas,
-        )
-        self._options = 0
+        self._x509_source = x509_source
+        self._settings = _Settings()
         self.check_hostname = False
-        self._minimum_version: int = ssl.TLSVersion.MINIMUM_SUPPORTED
-        self._maximum_version: int = ssl.TLSVersion.MAXIMUM_SUPPORTED
-        self._verify_flags: int = ssl.VERIFY_X509_TRUSTED_FIRST
+        # Subscribes first, then builds the first context. The follower's lock also
+        # serializes changes of the settings with the source updates.
+        self._follower = FollowSource(
+            x509_source, SpiffeSSLContext._refresh, SpiffeSSLContext._log_refreshed
+        )
+        self._follower.start(self._create)
 
     @property
     def __class__(self) -> type:
@@ -530,10 +580,65 @@ class SpiffeSSLContext:
     def __class__(self, value: type) -> None:
         raise TypeError(f"__class__ assignment is not supported for {type(self).__name__}")
 
+    def _new_context(self, settings: _Settings) -> SSL.Context:
+        """Builds a complete SSL context from the source's current state and settings."""
+        ctx = build_context(self.protocol, self._x509_source, None, settings.verify_mode)
+        if settings.verify_flags is not None:
+            cert_store = ctx.get_cert_store()
+            if cert_store is None:
+                raise RuntimeError("OpenSSL certificate store is unavailable")
+            cert_store.set_flags(settings.verify_flags)
+        if settings.ciphers is not None:
+            # A suite without server authentication completes a handshake in which no
+            # certificate is sent, so the peer is never verified.
+            ctx.set_cipher_list(settings.ciphers + _NO_UNAUTHENTICATED_SUITES)
+        if settings.alpn_protocols is not None:
+            ctx.set_alpn_protos(list(settings.alpn_protocols))
+        if settings.options_set:
+            ctx.set_options(
+                settings.options
+                | _openssl_to_ssl_minimum_version[settings.minimum_version]
+                | _openssl_to_ssl_maximum_version[settings.maximum_version]
+            )
+        return ctx
+
+    def _create(self) -> SpiffeSSLContext:
+        """Builds the first SSL context. Called with the follower's lock held."""
+        self._ctx = self._new_context(self._settings)
+        return self
+
+    def _refresh(self) -> None:
+        """Replaces the SSL context with one built from the source's current state.
+
+        Called with the follower's lock held.
+        """
+        self._ctx = self._new_context(self._settings)
+
+    @staticmethod
+    def _log_refreshed() -> None:
+        """Called after the follower's lock is released."""
+        _logger.info("SSL context rebuilt after a source update.")
+
+    def _configure(self, **changes: object) -> None:
+        """Applies a change of settings by replacing the SSL context.
+
+        Setting the value that was last set changes nothing. HTTP clients set ALPN
+        and the verify mode before every connection. If the new context cannot be built,
+        for example because the source is closed, the settings and the context stay as
+        they were and the error is raised.
+        """
+        with self._follower.lock:
+            settings = dataclasses.replace(self._settings, **changes)  # type: ignore[arg-type]
+            if settings == self._settings:
+                return
+            ctx = self._new_context(settings)
+            self._settings = settings
+            self._ctx = ctx
+
     @property
     def options(self) -> int:
         """Get the SSL options bitmask."""
-        return self._options
+        return self._settings.options
 
     @options.setter
     def options(self, value: int) -> None:
@@ -542,26 +647,25 @@ class SpiffeSSLContext:
         Args:
             value: The options bitmask.
         """
-        self._options = value
-        self._set_ctx_options()
+        self._configure(options=value, options_set=True)
 
     @property
     def verify_flags(self) -> int:
         """Get the certificate verification flags."""
-        return self._verify_flags
+        flags = self._settings.verify_flags
+        return ssl.VERIFY_X509_TRUSTED_FIRST if flags is None else flags
 
     @verify_flags.setter
     def verify_flags(self, value: int) -> None:
         """Set the certificate verification flags.
 
+        The flags apply to OpenSSL's verification against the context's store. The check
+        against the bundle of the peer's trust domain always uses default flags.
+
         Args:
             value: The verification flags.
         """
-        self._verify_flags = value
-        cert_store = self._ctx.get_cert_store()
-        if cert_store is None:
-            raise RuntimeError("OpenSSL certificate store is unavailable")
-        cert_store.set_flags(self._verify_flags)
+        self._configure(verify_flags=value)
 
     @property
     def verify_mode(self) -> int:
@@ -575,7 +679,7 @@ class SpiffeSSLContext:
         Args:
             value: The verification mode.
         """
-        self._ctx.set_verify(_stdlib_to_openssl_verify[value], _verify_callback)
+        self._configure(verify_mode=_stdlib_to_openssl_verify[value])
 
     def set_default_verify_paths(self) -> None:
         """Set default verification paths (no-op for SPIFFE contexts)."""
@@ -584,12 +688,21 @@ class SpiffeSSLContext:
     def set_ciphers(self, ciphers: bytes | str) -> None:
         """Set the available ciphers for the SSL connection.
 
+        Suites without authentication (aNULL) or without encryption (eNULL) are always
+        removed from the list, so that a peer always presents a certificate to verify.
+
         Args:
             ciphers: The cipher list string.
+
+        Raises:
+            ValueError: If the string contains a NUL character.
         """
         if isinstance(ciphers, str):
             ciphers = ciphers.encode("utf-8")
-        self._ctx.set_cipher_list(ciphers)
+        if b"\x00" in ciphers:
+            # OpenSSL would stop reading at the NUL, before the suites removed below.
+            raise ValueError("embedded null character")
+        self._configure(ciphers=ciphers)
 
     def load_verify_locations(
         self,
@@ -627,8 +740,7 @@ class SpiffeSSLContext:
         Args:
             protocols: List of ALPN protocol identifiers.
         """
-        protocols_bytes = [util.to_bytes(p, "ascii") for p in protocols]
-        return self._ctx.set_alpn_protos(protocols_bytes)
+        self._configure(alpn_protocols=tuple(util.to_bytes(p, "ascii") for p in protocols))
 
     def wrap_socket(
         self,
@@ -654,6 +766,7 @@ class SpiffeSSLContext:
             ssl.SSLError: If the handshake fails.
             timeout: If the handshake times out.
         """
+        # One read: the context may be replaced by a source update at any time.
         cnx = OpenSSL.SSL.Connection(self._ctx, sock)
 
         # If server_hostname is an IP, don't use it for SNI, per RFC6066 Section 3
@@ -679,20 +792,15 @@ class SpiffeSSLContext:
                     raise ssl.SSLError(f"bad handshake: {e!r}") from e
                 break
 
-        return WrappedSocket(cnx, sock)
-
-    def _set_ctx_options(self) -> None:
-        """Set OpenSSL context options based on minimum/maximum TLS versions."""
-        self._ctx.set_options(
-            self._options
-            | _openssl_to_ssl_minimum_version[self._minimum_version]
-            | _openssl_to_ssl_maximum_version[self._maximum_version]
-        )
+        # Only a server-side socket can be a listener that accepts connections. A client
+        # socket keeps no reference to this context.
+        supplier = (lambda: self._ctx) if server_side else None
+        return WrappedSocket(cnx, sock, context_supplier=supplier)
 
     @property
     def minimum_version(self) -> int:
         """Get the minimum TLS version."""
-        return self._minimum_version
+        return self._settings.minimum_version
 
     @minimum_version.setter
     def minimum_version(self, minimum_version: int) -> None:
@@ -701,13 +809,12 @@ class SpiffeSSLContext:
         Args:
             minimum_version: The minimum TLS version to support.
         """
-        self._minimum_version = minimum_version
-        self._set_ctx_options()
+        self._configure(minimum_version=minimum_version, options_set=True)
 
     @property
     def maximum_version(self) -> int:
         """Get the maximum TLS version."""
-        return self._maximum_version
+        return self._settings.maximum_version
 
     @maximum_version.setter
     def maximum_version(self, maximum_version: int) -> None:
@@ -716,27 +823,4 @@ class SpiffeSSLContext:
         Args:
             maximum_version: The maximum TLS version to support.
         """
-        self._maximum_version = maximum_version
-        self._set_ctx_options()
-
-
-def _verify_callback(
-    cnx: OpenSSL.SSL.Connection,
-    x509: X509,
-    err_no: int,
-    err_depth: int,
-    return_code: int,
-) -> bool:
-    """Verification callback for OpenSSL.
-
-    Args:
-        cnx: The SSL connection.
-        x509: The certificate being verified.
-        err_no: The error number.
-        err_depth: The depth in the certificate chain.
-        return_code: The return code from OpenSSL.
-
-    Returns:
-        True if the certificate is valid, False otherwise.
-    """
-    return err_no == 0
+        self._configure(maximum_version=maximum_version, options_set=True)

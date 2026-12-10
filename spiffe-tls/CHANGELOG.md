@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.5.0] - 2026-12-11
+
+### Security
+
+- **TLS peer verification ([GHSA-3275-9hxr-wxrv](https://github.com/HewlettPackard/py-spiffe/security/advisories/GHSA-3275-9hxr-wxrv)):** `listen`, `dial`, `create_ssl_context` and `SpiffeSSLContext` now accept a peer certificate only if it meets the X509-SVID leaf profile and its chain validates against the `X509Source`'s current bundle for the peer's own trust domain, with or without `authorize_fn`. Before, a CA from any bundle, or a system root with the web PKI options, could authenticate any SPIFFE ID. Handshakes that verify a peer fail if the source is closed or has failed. The check doesn't run when peer verification is off (`ssl.CERT_NONE`), or for a client that presents no certificate to a server that doesn't require one.
+- **Known limitation:** The owner of any bundle in the source can make valid peers of another trust domain fail, for example by publishing a cross-signed variant of their intermediate. This is a denial of service, not impersonation. See [Peer Authentication](README.md#peer-authentication).
+
+### Breaking changes
+
+- **Web PKI options:** `ClientTlsMode.TLS_WEB` now behaves like `TLS`, `ServerTlsMode.MTLS_WEB` like `MTLS` (it still requires a client X509-SVID), and `use_system_trusted_cas=True` no longer loads system roots. Web PKI servers and clients are rejected. Use a standard `ssl.SSLContext` for them.
+- **Partial chains:** Peers that rely on `ssl.VERIFY_X509_PARTIAL_CHAIN` with an intermediate as the only trust anchor are rejected. Add the root CA to the peer's trust-domain bundle. If that root also signs other trust domains' intermediates, they can then issue SVIDs for this trust domain too.
+- **Listener context:** The context returned by `listener.get_context()` is replaced on each source update, so settings applied to it, such as a minimum TLS version, options, ciphers or an ALPN callback, are lost after the next update.
+- **`authorize_fn`:** Only a return value of `True` accepts a peer. Any other value, including a truthy one or a coroutine, rejects it. An exception rejects the peer and is logged instead of propagating.
+- **`SpiffeSSLContext.set_ciphers`:** Suites without authentication or encryption (`aNULL`, `eNULL`) are always removed, so a server must present a certificate. A cipher string with a NUL character raises `ValueError`, and one made only of such suites raises `SSL.Error`.
+
+### Deprecated
+
+- `ClientTlsMode.TLS_WEB`, `ServerTlsMode.MTLS_WEB` and `use_system_trusted_cas=True` emit a `FutureWarning`.
+- `create_ssl_context` emits a `DeprecationWarning`. Its context is still updated in place, so its intermediates accumulate across updates and an update can crash the process if other threads are creating connections from it. Use `listen`, `dial` or `SpiffeSSLContext`. `SpiffeSSLContext` takes no `authorize_fn`; a client that requires a particular SPIFFE ID should use `dial` with `authorize_fn`.
+
+### Changed
+
+- `SpiffeSSLContext.verify_flags` apply only to OpenSSL's check against all bundles. The check against the peer's trust-domain bundle uses default flags.
+- The contexts the package builds disable TLS 1.2 renegotiation.
+- `dial` no longer registers its connection's context for later source updates.
+- Messages logged when a peer is rejected are cut to 512 characters, because they can contain text chosen by the peer.
+
+### Fixed
+
+- **Credential rotation:** `listen` and `SpiffeSSLContext` now build a new TLS context on each `X509Source` update instead of changing the one in use. Rotation no longer races with handshakes, the presented chain no longer grows, and removed authorities stop being trusted. If a rebuild fails, the previous context stays in use. Settings made through `SpiffeSSLContext` carry over to each new context.
+- **SPIFFE ID scheme:** Peers with an upper- or mixed-case scheme, such as `SPIFFE://a.test/service`, are accepted. The built-in authorizers used to reject them.
+
 ## [0.4.1] - 2026-10-29
 
 ### Changed

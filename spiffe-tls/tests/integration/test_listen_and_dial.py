@@ -15,10 +15,11 @@ under the License.
 """
 
 from contextlib import contextmanager
+import errno
 import queue
 import threading
 from collections.abc import Iterator
-from typing import Tuple
+from typing import Optional, Tuple
 
 import pytest
 from OpenSSL import SSL
@@ -33,6 +34,7 @@ from spiffetls.mode import ServerTlsMode
 @contextmanager
 def setup_server(
     options: ListenOptions,
+    rejections: Optional["queue.Queue[SSL.Error]"] = None,
 ) -> Iterator[Tuple[SSL.Connection, Tuple[str, int], X509Source]]:
     server_host = "localhost"
     x509_source = X509Source(timeout_in_seconds=30)
@@ -44,7 +46,7 @@ def setup_server(
 
     def server_thread_func() -> None:
         try:
-            echo_server_handler(server_socket, ready_event)
+            echo_server_handler(server_socket, ready_event, rejections)
         except Exception as e:
             exception_queue.put(e)
 
@@ -114,9 +116,10 @@ def test_mtls_connection_fails_with_unauthorized_client() -> None:
             ),
         )
 
-        with setup_server(server_options) as (_, server_address, _):
+        rejections: "queue.Queue[SSL.Error]" = queue.Queue()
+        with setup_server(server_options, rejections) as (_, server_address, _):
             # Attempt to communicate with the server, expecting failure
-            with pytest.raises(Exception) as exc_info:
+            with pytest.raises(SSL.Error) as exc_info:
                 client_connection = dial(
                     f"{server_address[0]}:{server_address[1]}", x509_source
                 )
@@ -127,7 +130,14 @@ def test_mtls_connection_fails_with_unauthorized_client() -> None:
                 finally:
                     client_connection.close()
 
-            assert "tlsv1 alert internal error" in str(exc_info.value)
+            # With TLS 1.3 the server verifies the client certificate after the client has
+            # finished its handshake, so the client sees the alert or, if the server closes
+            # with the client's data unread, a reset that can arrive first.
+            assert_rejected_by_server(rejections)
+            err = exc_info.value
+            assert "tlsv1 alert internal error" in str(err) or (
+                isinstance(err, SSL.SysCallError) and err.args[0] == errno.ECONNRESET
+            ), repr(err)
 
 
 def test_tls_connection_fails_due_to_client_certificate_verification_failure() -> None:
@@ -152,7 +162,18 @@ def test_tls_connection_fails_due_to_client_certificate_verification_failure() -
             assert "certificate verify failed" in error_reason
 
 
-def echo_server_handler(server_socket: SSL.Connection, ready_event: threading.Event) -> None:
+def assert_rejected_by_server(rejections: "queue.Queue[SSL.Error]") -> None:
+    """Asserts that the server failed exactly one handshake because it rejected the peer."""
+    rejection = rejections.get(timeout=5)
+    assert "certificate verify failed" in str(rejection), repr(rejection)
+    assert rejections.empty()
+
+
+def echo_server_handler(
+    server_socket: SSL.Connection,
+    ready_event: threading.Event,
+    rejections: Optional["queue.Queue[SSL.Error]"] = None,
+) -> None:
     ready_event.set()
     while True:
         conn, _ = server_socket.accept()
@@ -160,5 +181,9 @@ def echo_server_handler(server_socket: SSL.Connection, ready_event: threading.Ev
             data = conn.recv(1024)
             if data:
                 conn.sendall(data)
+        except SSL.Error as e:
+            if rejections is None:
+                raise
+            rejections.put(e)
         finally:
             conn.close()

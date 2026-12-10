@@ -18,12 +18,10 @@ import logging
 from typing import Callable, Set
 
 from OpenSSL import crypto
-from cryptography import x509
-from cryptography.x509.oid import ExtensionOID
 
-from spiffe.spiffe_id.spiffe_id import SpiffeId, SpiffeIdError, TrustDomain
-from spiffe.spiffe_id.spiffe_id import SCHEME_PREFIX
+from spiffe.spiffe_id.spiffe_id import SpiffeId, TrustDomain
 from spiffe.utils.errors import X509CertificateError
+from spiffetls._peer_verification import bounded, spiffe_id_from_cert
 
 _logger: logging.Logger = logging.getLogger(__name__)
 
@@ -36,7 +34,9 @@ def authorize_any() -> Callable[[crypto.X509], bool]:
             _spiffe_id_from_cert(cert)
             return True
         except X509CertificateError as e:
-            _logger.error(f'Failed to authorize certificate due to invalid SPIFFE ID: {e}')
+            _logger.error(
+                bounded(f'Failed to authorize certificate due to invalid SPIFFE ID: {e}')
+            )
 
         return False
 
@@ -51,7 +51,7 @@ def authorize_id(expected_spiffe_id: SpiffeId) -> Callable[[crypto.X509], bool]:
             spiffe_id = _spiffe_id_from_cert(cert)
             return spiffe_id == expected_spiffe_id
         except X509CertificateError as e:
-            _logger.error(f'Failed to extract SPIFFE ID from certificate: {e}')
+            _logger.error(bounded(f'Failed to extract SPIFFE ID from certificate: {e}'))
 
         return False
 
@@ -67,9 +67,9 @@ def authorize_one_of(allowed_ids: Set[SpiffeId]) -> Callable[[crypto.X509], bool
             if spiffe_id in allowed_ids:
                 return True
             else:
-                _logger.error(f"Unauthorized SPIFFE ID: {spiffe_id}")
+                _logger.error(bounded(f"Unauthorized SPIFFE ID: {spiffe_id}"))
         except X509CertificateError as e:
-            _logger.error(f"Failed to extract SPIFFE ID from certificate: {e}")
+            _logger.error(bounded(f"Failed to extract SPIFFE ID from certificate: {e}"))
 
         return False
 
@@ -86,7 +86,7 @@ def authorize_member_of(
             cert_spiffe_id = _spiffe_id_from_cert(cert)
             return cert_spiffe_id.trust_domain == allowed_trust_domain
         except X509CertificateError as e:
-            _logger.error(f'Failed to extract SPIFFE ID from certificate: {e}')
+            _logger.error(bounded(f'Failed to extract SPIFFE ID from certificate: {e}'))
 
         return False
 
@@ -95,41 +95,4 @@ def authorize_member_of(
 
 def _spiffe_id_from_cert(cert: crypto.X509) -> SpiffeId:
     """Returns the SPIFFE ID from a pyOpenSSL certificate"""
-    cryptography_cert = cert.to_cryptography()
-
-    try:
-        ext = cryptography_cert.extensions.get_extension_for_oid(
-            ExtensionOID.SUBJECT_ALTERNATIVE_NAME
-        )
-    except x509.ExtensionNotFound as e:
-        raise X509CertificateError(
-            'Certificate does not contain a Subject Alternative Name extension'
-        ) from e
-
-    san_value = ext.value
-    if not isinstance(san_value, x509.SubjectAlternativeName):
-        raise X509CertificateError(
-            'Certificate does not contain a valid Subject Alternative Name extension'
-        )
-
-    uri_sans = san_value.get_values_for_type(x509.UniformResourceIdentifier)
-    if len(uri_sans) == 0:
-        raise X509CertificateError(
-            'Certificate does not contain a URI SAN (expected exactly one SPIFFE ID)'
-        )
-
-    if len(uri_sans) != 1:
-        raise X509CertificateError(
-            'Certificate contains multiple URI SAN entries (expected exactly one SPIFFE ID)'
-        )
-
-    uri = uri_sans[0]
-    if not uri.startswith(SCHEME_PREFIX):
-        raise X509CertificateError('Certificate URI SAN is not a SPIFFE ID')
-
-    try:
-        return SpiffeId(uri)
-    except SpiffeIdError as e:
-        raise X509CertificateError(
-            f'Certificate contains a malformed SPIFFE ID in the URI SAN: {uri!r}'
-        ) from e
+    return spiffe_id_from_cert(cert.to_cryptography())

@@ -93,10 +93,7 @@ def main() -> None:
 
     try:
         x509_source = X509Source(timeout_in_seconds=args.source_timeout)
-        ssl_context = SpiffeSSLContext(
-            x509_source,
-            use_system_trusted_cas=True,
-        )
+        ssl_context = SpiffeSSLContext(x509_source)
         assert isinstance(ssl_context, ssl.SSLContext)
         client = httpx.Client(verify=ssl_context)
 

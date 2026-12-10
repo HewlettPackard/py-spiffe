@@ -66,23 +66,76 @@ import httpx
 x509_source = X509Source()
 
 # Create an SSL context that automatically refreshes certificates
-ssl_context = SpiffeSSLContext(x509_source, use_system_trusted_cas=True)
+ssl_context = SpiffeSSLContext(x509_source)
 
 # Use with httpx
 client = httpx.Client(verify=ssl_context)
-response = client.get("https://api.example.org/data")
+response = client.get("https://service.example.org/data")
 ```
 
-The `SpiffeSSLContext` provides a standard library-compatible interface that automatically refreshes X.509 SVIDs as they rotate, without requiring manual updates to the SSL context. This is particularly useful for long-running applications.
+The `SpiffeSSLContext` provides a standard library-compatible interface that automatically refreshes X.509 SVIDs as they rotate, without requiring manual updates to the SSL context. Each update builds a new context for new connections; connections that already exist keep theirs. This is particularly useful for long-running applications.
+
+### Peer Authentication
+
+Whenever a peer certificate is verified, `listen`, `dial`, and `SpiffeSSLContext` require it to be an X509-SVID:
+
+- The leaf has exactly one URI SAN, a SPIFFE ID with a non-root path. It is not a CA certificate and does not have the
+  `keyCertSign` or `cRLSign` key usage.
+- Its chain validates against the `X509Source`'s current bundle for the trust domain of that SPIFFE ID. No other
+  trust domain's bundle and no system root can authenticate it.
+
+Verification runs in two passes, and both must succeed. OpenSSL first checks the chain against the context's store,
+which holds the authorities of all current bundles. The chain must then validate against the bundle of the peer's
+trust domain alone. An unrelated bundle never authenticates a peer. It can affect which chain OpenSSL builds,
+for example by supplying an intermediate the peer did not send, but that chain must still validate against the
+peer's own bundle. It can also make a valid peer fail. For example, if another trust domain's bundle holds a cross-signed variant of the peer's
+intermediate, OpenSSL may build the path through it, and the second pass then lacks the peer's own intermediate. This
+fails closed. The owner of any bundle in the source can cause such rejections on purpose, because a cross-signed
+variant needs only the public certificate of the other domain's intermediate. Peers are still never accepted for a
+trust domain whose bundle does not validate their chain.
+
+Handshakes that verify a peer certificate fail if the source is closed or has failed. A server that does not require a
+client certificate (`ServerTlsMode.TLS`, or `ssl.CERT_OPTIONAL` on `SpiffeSSLContext`) still completes handshakes with
+clients that present none, because there is no certificate to verify.
+
+The `TLS_WEB` and `MTLS_WEB` modes and `use_system_trusted_cas` are deprecated. Using any of them emits a
+`FutureWarning` and has no effect on which peers are accepted: `ClientTlsMode.TLS_WEB` in `dial`,
+`ServerTlsMode.MTLS_WEB` in `listen`, and `use_system_trusted_cas=True` in `create_ssl_context` and `SpiffeSSLContext`.
+Use a standard `ssl.SSLContext` to connect to web PKI services.
+
+`SpiffeSSLContext` does not check hostnames or require a particular SPIFFE ID: it accepts any valid X509-SVID. Setting
+its `verify_mode` to `ssl.CERT_NONE` disables peer verification. Its `verify_flags` apply to the first pass only. The
+check against the peer's trust domain bundle uses default flags.
+
+### Credential Rotation
+
+`listen` and `SpiffeSSLContext` follow the `X509Source`: on every update they build a complete new context (key,
+chain, bundles, verification and options) and use it for new connections. Connections that already exist keep the
+context they were created with. `dial` builds one context per call and does not follow later updates.
+
+The context of the listener returned by `listen` is therefore a snapshot of one generation. Settings applied to
+`listener.get_context()`, for example a minimum TLS version or an ALPN selection callback, do not carry over to the
+next generation. A `SpiffeSSLContext` applies the settings made through its own properties and methods (verify mode
+and flags, ciphers, ALPN protocols, options and TLS versions) to every new context.
+
+`create_ssl_context` is deprecated. It returns one context that is updated in place when the source changes. Its chain
+accumulates intermediates across updates, a replaced SVID of another key type can stay presentable, and an update can overlap with
+threads that create connections from it. To migrate, use `listen` for a server, `dial` for a client connection, and
+`SpiffeSSLContext` for a context that you pass to an HTTP library. `SpiffeSSLContext` takes no `authorize_fn` and
+accepts any peer with a valid X509-SVID. A client that requires a particular SPIFFE ID should use `dial` with
+`authorize_fn`.
 
 ### Authorization Functions
 
-The package supports custom authorization functions for additional certificate validation:
+The package supports authorization functions that restrict which authenticated peers are accepted:
 
 - `authorize_any()`: Accepts any SPIFFE ID.
 - `authorize_id()`: Validates a specific SPIFFE ID.
 - `authorize_one_of()`: Allows any ID from a set of allowed SPIFFE IDs.
 - `authorize_member_of()`: Permits any ID from a specific trust domain.
+
+An authorization function runs only for a peer that has already been authenticated. Only a return value of `True`
+accepts the peer. Any other value, or an exception, rejects it.
 
 ## Contributing
 

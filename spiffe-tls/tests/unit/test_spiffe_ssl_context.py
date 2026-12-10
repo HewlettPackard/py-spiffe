@@ -23,6 +23,7 @@ from OpenSSL import SSL
 from cryptography.hazmat.primitives import serialization
 
 from spiffe import X509Source, X509Svid, TrustDomain, X509Bundle, X509BundleSet
+from spiffe.workloadapi.x509_context import X509Context
 from spiffetls import SpiffeSSLContext
 from testutils.certs import TEST_BUNDLE_CERTS_DIR
 from testutils.certs import TEST_CERTS_DIR
@@ -47,11 +48,13 @@ def source_mocks() -> Tuple[MagicMock, PropertyMock, PropertyMock]:
     x509_bundle_set = X509BundleSet.of([bundle_1, bundle_2])
 
     x509_source_mock = MagicMock(spec=X509Source)
+    # A context is built from one snapshot of the source.
+    x509_context_mock = MagicMock(spec=X509Context)
     mock_svid = PropertyMock(return_value=x509_svid)
-    mock_bundles = PropertyMock(return_value=x509_bundle_set.bundles)
-
-    type(x509_source_mock).svid = mock_svid
-    type(x509_source_mock).bundles = mock_bundles
+    mock_bundles = PropertyMock(return_value=x509_bundle_set)
+    type(x509_context_mock).default_svid = mock_svid
+    type(x509_context_mock).x509_bundle_set = mock_bundles
+    x509_source_mock.get_x509_context.return_value = x509_context_mock
 
     return x509_source_mock, mock_svid, mock_bundles
 
@@ -73,8 +76,8 @@ def test_spiffe_ssl_context_initialization(
     assert ctx.check_hostname is False
     assert ctx.minimum_version == ssl.TLSVersion.MINIMUM_SUPPORTED
     assert ctx.maximum_version == ssl.TLSVersion.MAXIMUM_SUPPORTED
-    assert mock_svid.call_count > 0, "Expected x509_source.svid to be accessed"
-    assert mock_bundle.call_count > 0, "Expected x509_source.bundles to be accessed"
+    assert mock_svid.call_count > 0, "Expected the snapshot's default_svid to be accessed"
+    assert mock_bundle.call_count > 0, "Expected the snapshot's x509_bundle_set to be accessed"
 
 
 def test_spiffe_ssl_context_class_property(

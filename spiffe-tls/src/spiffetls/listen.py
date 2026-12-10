@@ -16,12 +16,13 @@ under the License.
 
 import socket
 import logging
+import warnings
 from typing import Callable, Optional, Tuple
 
 from OpenSSL import SSL, crypto
 
 from spiffe.workloadapi.x509_source import X509Source
-from spiffetls.context import create_ssl_context
+from spiffetls._context_generation import FollowSource, build_context
 from spiffetls.errors import ListenError
 from spiffetls.mode import ServerTlsMode
 
@@ -33,10 +34,12 @@ class ListenOptions:
     Configuration options for creating a TLS listening socket with the listen function.
 
     Attributes:
-        tls_mode (ServerTlsMode): Serveer-side TLS mode. Defaults to ServerTlsMode.TLS.
-        authentication only, MTLS for mutual authentication, and MTLS_WEB for mutual authentication with system trusted CAs.
+        tls_mode (ServerTlsMode): Server-side TLS mode. Defaults to ServerTlsMode.MTLS.
+            MTLS requires a client certificate and verifies it. TLS does not require one and verifies
+            a certificate if the client presents one. MTLS_WEB is deprecated and behaves like MTLS.
+            Using MTLS_WEB in listen() emits a FutureWarning.
         authorize_fn (Callable[[crypto.X509], bool], optional): Optional callback function for additional client
-        certificate verification.
+            certificate verification. It runs only for authenticated peers. Only a return value of True accepts the peer; False, any other value, or an exception rejects it.
         backlog (int): Maximum number of queued connections. Default is 5.
         socket_family (int): Socket family. Default is socket.AF_INET.
         socket_type (int): Socket type. Default is socket.SOCK_STREAM.
@@ -74,10 +77,23 @@ def listen(
         SSL.Connection: A configured SSL connection wrapped around a listening socket.
 
     This function sets up a server socket to listen for incoming TLS connections based on the provided X.509 source.
+    The returned listener follows the source: after every update, accept() uses a new context
+    that holds the source's current credentials and bundles. Connections that were accepted
+    earlier keep the context they were created with. The listener's context is replaced on every
+    update, so settings applied to listener.get_context() (for example a minimum TLS version or an
+    ALPN selection callback) do not carry over to the next generation.
     """
 
     if options is None:
         options = ListenOptions()
+
+    if options.tls_mode == ServerTlsMode.MTLS_WEB:
+        warnings.warn(
+            'ServerTlsMode.MTLS_WEB is deprecated and behaves like ServerTlsMode.MTLS: '
+            'system roots never authenticate a peer.',
+            FutureWarning,
+            stacklevel=2,
+        )
 
     host, port = _parse_address(address)
 
@@ -88,30 +104,38 @@ def listen(
         if options.tls_mode in (ServerTlsMode.MTLS, ServerTlsMode.MTLS_WEB)
         else SSL.VERIFY_PEER
     )
-    use_system_trusted_cas = True if options.tls_mode == ServerTlsMode.MTLS_WEB else False
 
-    ssl_context = create_ssl_context(
-        SSL.TLS_SERVER_METHOD,
-        x509_source,
-        options.authorize_fn,
-        verify_mode,
-        use_system_trusted_cas,
-    )
+    authorize_fn = options.authorize_fn
 
-    sock = None
-    try:
-        sock = socket.socket(options.socket_family, options.socket_type)
-        sock.bind((host, int(port)))
-        sock.listen(options.backlog)
-    except socket.error as err:
-        if sock:
-            sock.close()
-        raise ListenError(host, port, err) from err
+    def new_context() -> SSL.Context:
+        return build_context(SSL.TLS_SERVER_METHOD, x509_source, authorize_fn, verify_mode)
 
-    ssl_connection = SSL.Connection(ssl_context, sock)
-    ssl_connection.set_accept_state()
+    def create() -> SSL.Connection:
+        ssl_context = new_context()
 
-    return ssl_connection
+        sock = None
+        try:
+            sock = socket.socket(options.socket_family, options.socket_type)
+            sock.bind((host, int(port)))
+            sock.listen(options.backlog)
+        except socket.error as err:
+            if sock:
+                sock.close()
+            raise ListenError(host, port, err) from err
+
+        ssl_connection = SSL.Connection(ssl_context, sock)
+        ssl_connection.set_accept_state()
+        return ssl_connection
+
+    # Every source update builds a complete new context. accept() creates each
+    # connection from the context the listener holds at that moment, so connections
+    # get the old context or the new one, never one that is being modified. The
+    # listener subscribes before its first context is built, so no update is missed.
+    def follow(listener: SSL.Connection) -> None:
+        listener.set_context(new_context())
+
+    follower = FollowSource(x509_source, follow)
+    return follower.start(create)
 
 
 def _parse_address(address: str) -> Tuple[str, int]:

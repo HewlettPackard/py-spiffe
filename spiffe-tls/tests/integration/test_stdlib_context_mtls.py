@@ -21,7 +21,7 @@ import threading
 import urllib.request
 import urllib.error
 from collections.abc import Iterator
-from typing import Tuple
+from typing import Optional, Tuple
 
 import pytest
 from OpenSSL import SSL
@@ -35,6 +35,7 @@ from spiffetls.mode import ServerTlsMode
 @contextmanager
 def setup_http_server(
     options: ListenOptions,
+    rejections: Optional["queue.Queue[SSL.Error]"] = None,
 ) -> Iterator[Tuple[SSL.Connection, Tuple[str, int], X509Source]]:
     server_host = "localhost"
     x509_source = X509Source(timeout_in_seconds=30)
@@ -46,7 +47,7 @@ def setup_http_server(
 
     def server_thread_func() -> None:
         try:
-            http_server_handler(server_socket, ready_event)
+            http_server_handler(server_socket, ready_event, rejections)
         except Exception as e:
             exception_queue.put(e)
 
@@ -65,8 +66,15 @@ def setup_http_server(
     x509_source.close()
 
 
-def http_server_handler(server_socket: SSL.Connection, ready_event: threading.Event) -> None:
-    """Simple HTTP server that responds to GET requests."""
+def http_server_handler(
+    server_socket: SSL.Connection,
+    ready_event: threading.Event,
+    rejections: Optional["queue.Queue[SSL.Error]"] = None,
+) -> None:
+    """Simple HTTP server that responds to GET requests.
+
+    If rejections is given, handshake failures are put on it and the server keeps running.
+    """
     ready_event.set()
     while True:
         conn, _ = server_socket.accept()
@@ -84,6 +92,10 @@ def http_server_handler(server_socket: SSL.Connection, ready_event: threading.Ev
                     b"Hello from SPIFFE server"
                 )
                 conn.sendall(response)
+        except SSL.Error as e:
+            if rejections is None:
+                raise
+            rejections.put(e)
         finally:
             conn.close()
 
@@ -127,7 +139,8 @@ def test_stdlib_context_mtls_connection_fails_with_unauthorized_client() -> None
             ),
         )
 
-        with setup_http_server(server_options) as (_, server_address, _):
+        rejections: "queue.Queue[SSL.Error]" = queue.Queue()
+        with setup_http_server(server_options, rejections) as (_, server_address, _):
             # Create SpiffeSSLContext and attempt to connect
             ssl_context = SpiffeSSLContext(x509_source)
             assert isinstance(ssl_context, ssl.SSLContext)
@@ -138,13 +151,19 @@ def test_stdlib_context_mtls_connection_fails_with_unauthorized_client() -> None
             )
 
             # Attempt to connect, expecting failure due to authorization
-            with pytest.raises((urllib.error.URLError, ssl.SSLError)) as exc_info:
+            with pytest.raises(
+                (urllib.error.URLError, ssl.SSLError, ConnectionResetError)
+            ) as exc_info:
                 opener.open(url, timeout=5)
 
-            # The connection should fail with an SSL/TLS error
-            error_str = str(exc_info.value)
-            assert (
-                "tlsv1 alert" in error_str.lower()
-                or "SSL" in error_str
-                or "certificate verify failed" in error_str
-            )
+            # With TLS 1.3 the server verifies the client certificate after the client has
+            # finished its handshake, so the client sees the alert or, if the server closes
+            # with the request unread, a reset that can arrive first.
+            rejection = rejections.get(timeout=5)
+            assert "certificate verify failed" in str(rejection), repr(rejection)
+            assert rejections.empty()
+            err = exc_info.value
+            reason = err.reason if isinstance(err, urllib.error.URLError) else err
+            assert isinstance(reason, ConnectionResetError) or (
+                isinstance(reason, ssl.SSLError) and "tlsv1 alert" in str(reason).lower()
+            ), repr(err)

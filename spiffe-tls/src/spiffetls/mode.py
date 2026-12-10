@@ -30,10 +30,9 @@ class ServerTlsMode(Enum):
               mode for mutual TLS (mTLS) where both server and client identities must be verified. Ideal for secure,
               internal communication between services in a SPIFFE-enabled environment.
 
-        MTLS_WEB: Similar to MTLS, but the server also trusts certificates from the system's trust store. This mode
-                  allows for mutual TLS authentication with clients that may use well-known CA certificates. It's useful
-                  when you need to authenticate SPIFFE identities and also support clients with traditional web PKI
-                  certificates.
+        MTLS_WEB: Deprecated. Behaves like MTLS: clients must present an X509-SVID, and certificates
+                  from the system's trust store do not authenticate them.
+                  Using it in listen() emits a FutureWarning.
     """
 
     TLS = auto()
@@ -49,10 +48,9 @@ class ClientTlsMode(Enum):
         TLS: The server is authenticated using a certificate provided by the SPIFFE Workload API. This mode ensures that
              the client can securely communicate with a server that presents a SPIFFE identity.
 
-        TLS_WEB: The server is authenticated using certificates provided by the SPIFFE Workload API and also trusts
-                 certificates from the system's trust store. This mode supports server authentication via both
-                 SPIFFE IDs and traditional web PKI. It's suitable for clients that communicate with both SPIFFE-enabled
-                 services and standard web services.
+        TLS_WEB: Deprecated. Behaves like TLS: the server must present an X509-SVID, and certificates
+                 from the system's trust store do not authenticate it. It cannot be used to reach web PKI services.
+                 Using it in dial() emits a FutureWarning.
     """
 
     TLS = auto()
