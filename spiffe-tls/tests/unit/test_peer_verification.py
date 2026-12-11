@@ -33,7 +33,7 @@ import ssl
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Iterator, List, Optional, Tuple
+from typing import Callable, Iterator, List, Optional, Tuple, cast
 
 import grpc
 import pytest
@@ -505,7 +505,8 @@ def test_adapter_through_stdlib_http_client(
         client = http.client.HTTPSConnection(
             host,
             port,
-            context=SpiffeSSLContext(source),  # type: ignore[arg-type]
+            # SpiffeSSLContext is an ssl.SSLContext at runtime but not to the type checker.
+            context=cast(ssl.SSLContext, SpiffeSSLContext(source)),
             timeout=None,
         )
         try:
