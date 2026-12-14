@@ -179,14 +179,21 @@ class RetryHandler:
 
     def get_backoff(self) -> float:
         """Calculates the backoff time for the current attempt, then increments the attempt counter."""
-        # int.__pow__ is annotated as returning Any to avoid false positives
-        # (positive int -> int, negative int -> float) so coerce to int since we
-        # know it's a positive integer.
-        growth: int = self.retry_policy.backoff_factor**self.attempt
-        backoff_time = min(
-            self.retry_policy.base_backoff * growth,
-            self.retry_policy.max_backoff,
-        )
+        try:
+            # int.__pow__ is annotated as returning Any to avoid false positives
+            # (positive int -> int, negative int -> float) so coerce to int since we
+            # know it's a positive integer.
+            growth: int = self.retry_policy.backoff_factor**self.attempt
+            backoff_time = min(
+                self.retry_policy.base_backoff * growth,
+                self.retry_policy.max_backoff,
+            )
+        except OverflowError:
+            # The exact power no longer fits in a float, so any positive base is far
+            # past the cap. A zero base stays zero.
+            backoff_time = (
+                self.retry_policy.max_backoff if self.retry_policy.base_backoff > 0 else 0.0
+            )
         self.attempt += 1
         return backoff_time
 
@@ -632,8 +639,13 @@ class WorkloadApiClient:
                     on_error(WorkloadApiError(f"gRPC error: {str(grpc_err.code())}"))
                     break
 
-                backoff = retry_handler.get_backoff()
-                if cancel_handler.wait_cancelled(backoff):
+                try:
+                    backoff = retry_handler.get_backoff()
+                    if cancel_handler.wait_cancelled(backoff):
+                        break
+                except Exception as err:
+                    if not cancel_handler.is_cancelled():
+                        on_error(WorkloadApiError(str(err)))
                     break
 
             except Exception as err:
@@ -678,8 +690,13 @@ class WorkloadApiClient:
                     on_error(WorkloadApiError(f"gRPC error: {str(grpc_err.code())}"))
                     break
 
-                backoff = retry_handler.get_backoff()
-                if cancel_handler.wait_cancelled(backoff):
+                try:
+                    backoff = retry_handler.get_backoff()
+                    if cancel_handler.wait_cancelled(backoff):
+                        break
+                except Exception as err:
+                    if not cancel_handler.is_cancelled():
+                        on_error(WorkloadApiError(str(err)))
                     break
 
             except Exception as err:

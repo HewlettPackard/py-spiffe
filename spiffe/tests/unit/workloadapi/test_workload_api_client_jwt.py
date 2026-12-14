@@ -1009,3 +1009,112 @@ def test_stream_jwt_bundles_no_retry_on_error(
     assert response_holder.success is None
     assert response_holder.error is not None
     assert_error(response_holder.error, thrown_error)
+
+
+class _RaisingBackoffRetryHandler(RetryHandler):
+    def get_backoff(self) -> float:
+        raise RuntimeError('backoff failed')
+
+
+class _CancelOnWaitHandler(_RecordingCancelHandler):
+    def wait_cancelled(self, timeout: float) -> bool:
+        self.backoffs.append(timeout)
+        self.cancel()
+        return True
+
+
+def _run_watcher_in_thread(
+    target: Callable[[], None],
+) -> tuple[threading.Thread, list[BaseException]]:
+    escaped: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            target()
+        except BaseException as err:  # the watcher must not let anything escape
+            escaped.append(err)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, escaped
+
+
+def _retryable_grpc_error() -> FakeCall:
+    grpc_error = FakeCall()
+    grpc_error._code = grpc.StatusCode.UNAVAILABLE
+    return grpc_error
+
+
+def test_watch_jwt_bundles_updates_keeps_retrying_with_capped_backoff_after_many_attempts(
+    mocker: MockerFixture, client: WorkloadApiClient
+) -> None:
+    client._spiffe_workload_api_stub.FetchJWTBundles = mocker.Mock(
+        side_effect=_retryable_grpc_error()
+    )
+    retry_handler = RetryHandler(RetryPolicy(max_backoff=5))
+    # Past the point where the exact integer power no longer converts to a float.
+    retry_handler.attempt = 1100
+    cancel_handler = _CancelOnWaitHandler()
+    errors: list[Exception] = []
+
+    thread, escaped = _run_watcher_in_thread(
+        lambda: client._watch_jwt_bundles_updates(
+            cancel_handler,
+            retry_handler,
+            lambda _: pytest.fail('unexpected update'),
+            errors.append,
+        )
+    )
+    thread.join(timeout=5)
+
+    assert escaped == []
+    assert not thread.is_alive()
+    assert errors == []
+    assert cancel_handler.backoffs == [5]
+
+
+def test_watch_jwt_bundles_updates_reports_failure_while_scheduling_grpc_retry(
+    mocker: MockerFixture, client: WorkloadApiClient
+) -> None:
+    client._spiffe_workload_api_stub.FetchJWTBundles = mocker.Mock(
+        side_effect=_retryable_grpc_error()
+    )
+    errors: list[Exception] = []
+
+    thread, escaped = _run_watcher_in_thread(
+        lambda: client._watch_jwt_bundles_updates(
+            StreamCancelHandler(),
+            _RaisingBackoffRetryHandler(),
+            lambda _: pytest.fail('unexpected update'),
+            errors.append,
+        )
+    )
+    thread.join(timeout=5)
+
+    assert escaped == []
+    assert not thread.is_alive()
+    assert len(errors) == 1
+    assert isinstance(errors[0], WorkloadApiError)
+    assert str(errors[0]) == 'backoff failed'
+
+
+def test_watch_jwt_bundles_updates_reports_failure_while_scheduling_reconnect_after_eof(
+    mocker: MockerFixture, client: WorkloadApiClient
+) -> None:
+    client._spiffe_workload_api_stub.FetchJWTBundles = mocker.Mock(return_value=_FakeStream())
+    errors: list[Exception] = []
+
+    thread, escaped = _run_watcher_in_thread(
+        lambda: client._watch_jwt_bundles_updates(
+            StreamCancelHandler(),
+            _RaisingBackoffRetryHandler(),
+            lambda _: pytest.fail('unexpected update'),
+            errors.append,
+        )
+    )
+    thread.join(timeout=5)
+
+    assert escaped == []
+    assert not thread.is_alive()
+    assert len(errors) == 1
+    assert str(errors[0]) == 'backoff failed'
