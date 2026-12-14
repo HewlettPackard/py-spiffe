@@ -16,6 +16,7 @@ under the License.
 
 from __future__ import annotations
 
+from fractions import Fraction
 import logging
 import os
 import threading
@@ -136,6 +137,11 @@ class _WorkloadApiStub(Protocol):
     ]
 
 
+# The smallest positive float is 2 ** -1074 and the largest finite one is below 2 ** 1024, so
+# base * 2 ** 2100 exceeds any finite cap for every positive float base.
+_BACKOFF_EXPONENT_LIMIT_BITS = 2100
+
+
 class RetryPolicy:
     """Defines the retry policy using an exponential backoff strategy."""
 
@@ -179,21 +185,29 @@ class RetryHandler:
 
     def get_backoff(self) -> float:
         """Calculates the backoff time for the current attempt, then increments the attempt counter."""
-        try:
+        policy = self.retry_policy
+        base, factor, cap = policy.base_backoff, policy.backoff_factor, policy.max_backoff
+        if (
+            factor >= 2
+            and self.attempt * (factor.bit_length() - 1) > _BACKOFF_EXPONENT_LIMIT_BITS
+        ):
+            # factor ** attempt is at least 2 ** _BACKOFF_EXPONENT_LIMIT_BITS, so any positive
+            # base reaches the cap. Skip forming the power: its size grows with the attempt.
+            backoff_time = cap if base > 0 else min(base, cap)
+        else:
             # int.__pow__ is annotated as returning Any to avoid false positives
             # (positive int -> int, negative int -> float) so coerce to int since we
             # know it's a positive integer.
-            growth: int = self.retry_policy.backoff_factor**self.attempt
-            backoff_time = min(
-                self.retry_policy.base_backoff * growth,
-                self.retry_policy.max_backoff,
-            )
-        except OverflowError:
-            # The exact power no longer fits in a float, so any positive base is far
-            # past the cap. A zero base stays zero.
-            backoff_time = (
-                self.retry_policy.max_backoff if self.retry_policy.base_backoff > 0 else 0.0
-            )
+            growth: int = factor**self.attempt
+            try:
+                scaled = base * growth
+            except OverflowError:
+                # The power does not fit in a float but base * growth may. Scale exactly.
+                try:
+                    scaled = float(Fraction(base) * growth)
+                except OverflowError:
+                    scaled = cap
+            backoff_time = min(scaled, cap)
         self.attempt += 1
         return backoff_time
 

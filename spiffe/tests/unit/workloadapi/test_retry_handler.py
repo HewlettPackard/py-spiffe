@@ -15,6 +15,7 @@ under the License.
 """
 
 import math
+import tracemalloc
 
 import pytest
 
@@ -83,3 +84,57 @@ def test_get_backoff_constant_factor_does_not_grow() -> None:
     handler.attempt = 5000
 
     assert handler.get_backoff() == 0.5
+
+
+# A call that forms the exact integer power at this attempt count allocates over 1 MB.
+_ALLOCATION_BUDGET_BYTES = 64 * 1024
+
+
+def _peak_allocation_of_get_backoff(handler: RetryHandler) -> tuple[float, int]:
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        baseline, _ = tracemalloc.get_traced_memory()
+        backoff = handler.get_backoff()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    return backoff, peak - baseline
+
+
+@pytest.mark.parametrize(
+    ('policy', 'expected'),
+    [
+        (RetryPolicy(base_backoff_in_seconds=0.0), 0.0),
+        (RetryPolicy(base_backoff_in_seconds=0), 0.0),
+        (RetryPolicy(), 5.0),
+    ],
+)
+def test_get_backoff_does_not_form_huge_power_for_very_large_attempts(
+    policy: RetryPolicy, expected: float
+) -> None:
+    handler = RetryHandler(policy)
+    handler.attempt = 10_000_000
+
+    backoff, allocated = _peak_allocation_of_get_backoff(handler)
+
+    assert backoff == expected
+    assert allocated < _ALLOCATION_BUDGET_BYTES
+
+
+def test_get_backoff_applies_cap_to_scaled_delay_when_power_exceeds_float_range() -> None:
+    handler = RetryHandler(
+        RetryPolicy(base_backoff_in_seconds=1e-310, backoff_factor=2, max_backoff=86400.0)
+    )
+    handler.attempt = 1024
+
+    assert handler.get_backoff() == math.ldexp(1e-310, 1024)
+
+
+def test_get_backoff_caps_scaled_delay_once_it_exceeds_the_cap() -> None:
+    handler = RetryHandler(
+        RetryPolicy(base_backoff_in_seconds=1e-310, backoff_factor=2, max_backoff=86400.0)
+    )
+    handler.attempt = 1100
+
+    assert handler.get_backoff() == 86400.0
