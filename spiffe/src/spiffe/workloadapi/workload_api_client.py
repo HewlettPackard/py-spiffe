@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 import logging
+import math
 import os
 import threading
 from typing import (
@@ -138,8 +139,36 @@ class _WorkloadApiStub(Protocol):
 
 
 # The smallest positive float is 2 ** -1074 and the largest finite one is below 2 ** 1024, so
-# base * 2 ** 2100 exceeds any finite cap for every positive float base.
-_BACKOFF_EXPONENT_LIMIT_BITS = 2100
+# base * 2 ** 2100 exceeds any finite cap for every positive float base. The limit is 2200 to
+# leave room for the rounding of the float logarithm used to compare against it.
+_BACKOFF_EXPONENT_LIMIT_BITS = 2200
+
+# Largest rational power computed exactly, in bits of numerator plus denominator.
+_EXACT_POWER_LIMIT_BITS = 1 << 16
+
+
+def _scaled_backoff(base: float, factor: float, attempt: int) -> float:
+    """Returns base * factor ** attempt when the plain float computation overflows.
+
+    The power can exceed the float range while the scaled delay, with a tiny base, does not.
+    The product is computed exactly as a rational and rounded once. A factor so close to 1 that
+    the exact power would be too large only gets there after billions of attempts; it falls
+    back to logarithms, which are accurate to about 1e-6 there.
+    """
+    if not base > 0:
+        return 0.0
+    ratio = Fraction(factor)
+    if attempt * (ratio.numerator.bit_length() + ratio.denominator.bit_length()) > (
+        _EXACT_POWER_LIMIT_BITS
+    ):
+        try:
+            return math.exp(math.log(base) + attempt * math.log(factor))
+        except OverflowError:
+            return math.inf
+    try:
+        return float(Fraction(base) * ratio**attempt)
+    except OverflowError:
+        return math.inf
 
 
 class RetryPolicy:
@@ -187,26 +216,17 @@ class RetryHandler:
         """Calculates the backoff time for the current attempt, then increments the attempt counter."""
         policy = self.retry_policy
         base, factor, cap = policy.base_backoff, policy.backoff_factor, policy.max_backoff
-        if (
-            factor >= 2
-            and self.attempt * (factor.bit_length() - 1) > _BACKOFF_EXPONENT_LIMIT_BITS
-        ):
-            # factor ** attempt is at least 2 ** _BACKOFF_EXPONENT_LIMIT_BITS, so any positive
-            # base reaches the cap. Skip forming the power: its size grows with the attempt.
+        attempt = self.attempt
+        if factor > 1 and attempt * math.log2(factor) > _BACKOFF_EXPONENT_LIMIT_BITS:
+            # factor ** attempt is certainly above 2 ** 2100, so any positive base reaches the
+            # cap. Skip the power: its size grows with the attempt. The logarithm is only a
+            # pre-bound, and the margin over 2100 absorbs its rounding.
             backoff_time = cap if base > 0 else min(base, cap)
         else:
-            # int.__pow__ is annotated as returning Any to avoid false positives
-            # (positive int -> int, negative int -> float) so coerce to int since we
-            # know it's a positive integer.
-            growth: int = factor**self.attempt
             try:
-                scaled = base * growth
+                scaled = base * factor**attempt
             except OverflowError:
-                # The power does not fit in a float but base * growth may. Scale exactly.
-                try:
-                    scaled = float(Fraction(base) * growth)
-                except OverflowError:
-                    scaled = cap
+                scaled = _scaled_backoff(base, factor, attempt)
             backoff_time = min(scaled, cap)
         self.attempt += 1
         return backoff_time
