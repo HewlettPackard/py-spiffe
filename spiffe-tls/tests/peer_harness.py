@@ -120,6 +120,8 @@ class ScriptedSource:
         self._stub.events.put(first)
         client = WorkloadApiClient.__new__(WorkloadApiClient)
         client._default_timeout = None  # pyright: ignore[reportPrivateUsage]
+        client._closed = False  # pyright: ignore[reportPrivateUsage]
+        client._lock = threading.Lock()  # pyright: ignore[reportPrivateUsage]
         client._spiffe_workload_api_stub = self._stub  # type: ignore[assignment] # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
         client._channel = None  # type: ignore[assignment] # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
         self.source = X509Source(workload_api_client=client, timeout_in_seconds=_TIMEOUT)

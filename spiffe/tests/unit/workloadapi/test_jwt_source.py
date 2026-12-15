@@ -38,6 +38,7 @@ from testutils.jwt import (
     JWKS_2_EC_1_RSA_KEYS,
     TEST_AUDIENCE,
 )
+from testutils.utils import unary_rpc
 
 SPIFFE_ID = SpiffeId('spiffe://domain.test/my_service')
 
@@ -95,8 +96,8 @@ def client() -> WorkloadApiClient:
 def mock_client_get_jwt_svid(mocker: MockerFixture, client: WorkloadApiClient) -> None:
     jwt_svid = generate_test_jwt_token(spiffe_id=str(SPIFFE_ID))
 
-    client._spiffe_workload_api_stub.FetchJWTSVID = mocker.Mock(
-        return_value=workload_pb2.JWTSVIDResponse(
+    client._spiffe_workload_api_stub.FetchJWTSVID = unary_rpc(
+        workload_pb2.JWTSVIDResponse(
             svids=[
                 workload_pb2.JWTSVID(
                     spiffe_id=str(SPIFFE_ID),
@@ -244,7 +245,7 @@ def test_fetch_svid_passes_timeout_to_client(
 
     assert fetch_spy.call_args.kwargs['timeout'] == 4.0
     fetch_jwt_svid_stub = cast(Mock, client._spiffe_workload_api_stub.FetchJWTSVID)
-    assert fetch_jwt_svid_stub.call_args.kwargs['timeout'] == 4.0
+    assert fetch_jwt_svid_stub.future.call_args.kwargs['timeout'] == 4.0
 
 
 def test_fetch_svids_passes_timeout_to_client(
@@ -259,7 +260,7 @@ def test_fetch_svids_passes_timeout_to_client(
 
     assert fetch_spy.call_args.kwargs['timeout'] == 4.0
     fetch_jwt_svid_stub = cast(Mock, client._spiffe_workload_api_stub.FetchJWTSVID)
-    assert fetch_jwt_svid_stub.call_args.kwargs['timeout'] == 4.0
+    assert fetch_jwt_svid_stub.future.call_args.kwargs['timeout'] == 4.0
 
 
 def test_fetch_svid_defaults_timeout_to_none(
@@ -272,7 +273,7 @@ def test_fetch_svid_defaults_timeout_to_none(
     jwt_source.fetch_svid(TEST_AUDIENCE, subject=SPIFFE_ID)
 
     fetch_jwt_svid_stub = cast(Mock, client._spiffe_workload_api_stub.FetchJWTSVID)
-    assert fetch_jwt_svid_stub.call_args.kwargs['timeout'] is None
+    assert fetch_jwt_svid_stub.future.call_args.kwargs['timeout'] is None
 
 
 def test_get_jwt_svid_exception(mocker: MockerFixture, client: WorkloadApiClient) -> None:
@@ -287,9 +288,7 @@ def test_get_jwt_svid_exception(mocker: MockerFixture, client: WorkloadApiClient
 
 
 def test_error_new(mocker: MockerFixture, client: WorkloadApiClient) -> None:
-    client._spiffe_workload_api_stub.FetchJWTSVID = mocker.Mock(
-        side_effect=Exception('Mocked Error')
-    )
+    client._spiffe_workload_api_stub.FetchJWTSVID = unary_rpc(error=Exception('Mocked Error'))
     mock_client_fetch_jwt_bundles(mocker, client)
     jwt_source = JwtSource(client)
     with pytest.raises(FetchJwtSvidError) as err:

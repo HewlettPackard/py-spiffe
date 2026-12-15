@@ -80,9 +80,17 @@ _NON_RETRYABLE_CODES = {grpc.StatusCode.CANCELLED, grpc.StatusCode.INVALID_ARGUM
 
 _STREAM_ENDED_ERROR = 'Workload API stream ended unexpectedly'
 
+# The errors grpcio raises for a call on a closed channel, from a streaming call and from a
+# blocking unary call.
+_CLOSED_CHANNEL_ERROR = 'Cannot invoke RPC: Channel closed!'
+_CLOSED_CHANNEL_UNARY_ERROR = 'Cannot invoke RPC on closed channel!'
+
 __all__ = ['WorkloadApiClient', 'RetryPolicy']
 
+_T = TypeVar("_T")
 _T_co = TypeVar("_T_co", covariant=True)
+_TRequest = TypeVar("_TRequest")
+_TResponse = TypeVar("_TResponse")
 
 
 class _CancelableIterator(Protocol[_T_co]):
@@ -304,6 +312,8 @@ class WorkloadApiClient:
         except ArgumentError as e:
             raise ArgumentError('Invalid WorkloadApiClient configuration: {}'.format(str(e)))
 
+        self._closed = False
+        self._lock = threading.Lock()
         self._channel = self._get_spiffe_grpc_channel()
         self._spiffe_workload_api_stub: _WorkloadApiStub = (
             # grpc doesn't generate types, see https://github.com/grpc/grpc/pull/37877.
@@ -423,12 +433,13 @@ class WorkloadApiClient:
             raise ArgumentError('Parameter audiences cannot be empty')
 
         subject_str = str(subject) if subject is not None else ''
-        response = self._spiffe_workload_api_stub.FetchJWTSVID(
+        response = self._call_unary(
+            self._spiffe_workload_api_stub.FetchJWTSVID,
             workload_pb2.JWTSVIDRequest(
                 audience=audience,
                 spiffe_id=subject_str,
             ),
-            timeout=self._resolve_timeout(timeout),
+            self._resolve_timeout(timeout),
         )
 
         if len(response.svids) == 0:
@@ -461,12 +472,13 @@ class WorkloadApiClient:
             raise ArgumentError('Parameter audiences cannot be empty')
 
         subject_str = str(subject) if subject is not None else ''
-        response = self._spiffe_workload_api_stub.FetchJWTSVID(
+        response = self._call_unary(
+            self._spiffe_workload_api_stub.FetchJWTSVID,
             workload_pb2.JWTSVIDRequest(
                 audience=audience,
                 spiffe_id=subject_str,
             ),
-            timeout=self._resolve_timeout(timeout),
+            self._resolve_timeout(timeout),
         )
 
         if len(response.svids) == 0:
@@ -520,12 +532,13 @@ class WorkloadApiClient:
         if not audience:
             raise ArgumentError('Audience cannot be empty')
 
-        self._spiffe_workload_api_stub.ValidateJWTSVID(
+        self._call_unary(
+            self._spiffe_workload_api_stub.ValidateJWTSVID,
             workload_pb2.ValidateJWTSVIDRequest(
                 audience=audience,
                 svid=token,
             ),
-            timeout=self._resolve_timeout(timeout),
+            self._resolve_timeout(timeout),
         )
         return JwtSvid.parse_insecure(token, {audience})
 
@@ -633,8 +646,14 @@ class WorkloadApiClient:
         return self._config.spiffe_endpoint_socket
 
     def close(self) -> None:
-        """Closes the WorkloadClient along with the current connections."""
-        self._channel.close()
+        """Closes the WorkloadClient along with the current connections.
+
+        Calls in progress are cancelled. Every later call fails with the error of its method,
+        and the streaming methods report it through `on_error`.
+        """
+        with self._lock:
+            self._closed = True
+            self._channel.close()
 
     # Private methods
     def _watch_x509_context_updates(
@@ -648,8 +667,10 @@ class WorkloadApiClient:
             if cancel_handler.is_cancelled():
                 break
             try:
-                response_iterator = self._spiffe_workload_api_stub.FetchX509SVID(
-                    workload_pb2.X509SVIDRequest()
+                response_iterator = self._start_call(
+                    lambda: self._spiffe_workload_api_stub.FetchX509SVID(
+                        workload_pb2.X509SVIDRequest()
+                    )
                 )
                 cancel_handler.set_iterator(response_iterator)
 
@@ -699,8 +720,10 @@ class WorkloadApiClient:
             if cancel_handler.is_cancelled():
                 break
             try:
-                response_iterator = self._spiffe_workload_api_stub.FetchJWTBundles(
-                    workload_pb2.JWTBundlesRequest()
+                response_iterator = self._start_call(
+                    lambda: self._spiffe_workload_api_stub.FetchJWTBundles(
+                        workload_pb2.JWTBundlesRequest()
+                    )
                 )
                 cancel_handler.set_iterator(response_iterator)
 
@@ -801,8 +824,10 @@ class WorkloadApiClient:
     def _call_fetch_x509_svid(
         self, timeout: Optional[float] = None
     ) -> workload_pb2.X509SVIDResponse:
-        response = self._spiffe_workload_api_stub.FetchX509SVID(
-            workload_pb2.X509SVIDRequest(), timeout=timeout
+        response = self._start_call(
+            lambda: self._spiffe_workload_api_stub.FetchX509SVID(
+                workload_pb2.X509SVIDRequest(), timeout=timeout
+            )
         )
         try:
             try:
@@ -818,8 +843,10 @@ class WorkloadApiClient:
     def _call_fetch_x509_bundles(
         self, timeout: Optional[float] = None
     ) -> workload_pb2.X509BundlesResponse:
-        response = self._spiffe_workload_api_stub.FetchX509Bundles(
-            workload_pb2.X509BundlesRequest(), timeout=timeout
+        response = self._start_call(
+            lambda: self._spiffe_workload_api_stub.FetchX509Bundles(
+                workload_pb2.X509BundlesRequest(), timeout=timeout
+            )
         )
         try:
             try:
@@ -835,8 +862,10 @@ class WorkloadApiClient:
     def _call_fetch_jwt_bundles(
         self, timeout: Optional[float] = None
     ) -> workload_pb2.JWTBundlesResponse:
-        response = self._spiffe_workload_api_stub.FetchJWTBundles(
-            workload_pb2.JWTBundlesRequest(), timeout=timeout
+        response = self._start_call(
+            lambda: self._spiffe_workload_api_stub.FetchJWTBundles(
+                workload_pb2.JWTBundlesRequest(), timeout=timeout
+            )
         )
         try:
             try:
@@ -848,6 +877,39 @@ class WorkloadApiClient:
         if len(item.bundles) == 0:
             raise FetchJwtBundleError('JWT Bundles response is empty')
         return item
+
+    def _start_call(
+        self, start: Callable[[], _T], closed_error: str = _CLOSED_CHANNEL_ERROR
+    ) -> _T:
+        """Starts a call on the channel, or raises if the client is closed.
+
+        The check and the start hold the lock that `close()` takes, so the channel cannot be
+        closed between them. grpcio can crash the process when a closed channel makes the
+        first call of a method, which a client closed before any call would otherwise do.
+        `start` must return once the call has started.
+        """
+        with self._lock:
+            if self._closed:
+                # The error grpcio raises on a closed channel that already made the call, so a
+                # closed client fails the same way whether or not it made any call.
+                raise ValueError(closed_error)
+            return start()
+
+    def _call_unary(
+        self,
+        rpc: grpc.UnaryUnaryMultiCallable[_TRequest, _TResponse],
+        request: _TRequest,
+        timeout: Optional[float],
+    ) -> _TResponse:
+        """Makes a unary call, waiting for the response outside the lock of `_start_call`."""
+        future = self._start_call(
+            lambda: rpc.future(request, timeout=timeout), _CLOSED_CHANNEL_UNARY_ERROR
+        )
+        try:
+            return future.result()
+        finally:
+            # Like a blocking call, stop the call if the wait is interrupted.
+            future.cancel()
 
     @staticmethod
     def _cancel_response_iterator(response: object) -> None:
