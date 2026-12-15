@@ -7,9 +7,9 @@
 
   To get the fix, upgrade `spiffe`. `spiffe-tls` users get the fix by upgrading `spiffe`, not `spiffe-tls`. New installs resolve `0.4.1` once it is published, but existing environments and lockfiles keep `0.4.0` until upgraded:
   - pip: `pip install -U "spiffe>=0.4.1"`
-  - uv: `uv lock --upgrade-package spiffe`
-  - Poetry: `poetry update spiffe`
-  - pip-tools: `pip-compile --upgrade-package spiffe`
+  - uv: `uv lock --upgrade-package spiffe` updates `uv.lock`, then `uv sync` installs it
+  - Poetry: `poetry update spiffe` updates `poetry.lock` and installs it
+  - pip-tools: `pip-compile --upgrade-package spiffe` updates the compiled requirements file, then `pip-sync` installs it
 
   An explicit pin such as `spiffe==0.4.0` has to be raised by hand.
 
