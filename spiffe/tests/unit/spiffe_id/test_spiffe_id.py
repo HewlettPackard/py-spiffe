@@ -16,7 +16,7 @@ under the License.
 
 import pytest
 
-from spiffe.spiffe_id.spiffe_id import SpiffeId, SpiffeIdError
+from spiffe.spiffe_id.spiffe_id import SpiffeId, SpiffeIdError, TrustDomain
 
 
 @pytest.mark.parametrize(
@@ -243,3 +243,117 @@ def test_spiffe_id_equivalent_inputs_equal() -> None:
 def test_spiffe_id_invalid_trust_domain_chars_after_normalization() -> None:
     with pytest.raises(SpiffeIdError):
         SpiffeId("SPIFFE://Example$.Org/path")
+
+
+# U+212A KELVIN SIGN lowercases to ASCII 'k'; U+0130 lowercases to 'i' plus a
+# combining dot; U+017F (long s) casefolds to 's'; fullwidth letters fold to
+# their fullwidth lowercase forms. None of them may reach an ASCII identity.
+@pytest.mark.parametrize(
+    "id_str, trust_domain",
+    [
+        ("spiffe://Kube.org/service", "Kube.org"),
+        ("spiffe://examKle.org", "examKle.org"),
+        ("spiffe://İstio.org/service", "İstio.org"),
+        ("spiffe://ſpiffe.org/service", "ſpiffe.org"),
+        ("spiffe://Ｅｘample.org/service", "Ｅｘample.org"),
+        ("spiffe://ｅxample.org/service", "ｅxample.org"),
+        ("SPIFFE://EXAMPLE.K/service", "EXAMPLE.K"),
+    ],
+)
+def test_spiffe_id_rejects_non_ascii_trust_domain(id_str: str, trust_domain: str) -> None:
+    with pytest.raises(SpiffeIdError) as exc:
+        SpiffeId(id_str)
+    assert str(exc.value) == (
+        f"Invalid SPIFFE ID '{id_str}': "
+        f"Invalid trust domain '{trust_domain}': contains disallowed characters"
+    )
+
+
+def test_spiffe_id_kelvin_sign_does_not_alias_ascii_trust_domain() -> None:
+    with pytest.raises(SpiffeIdError):
+        SpiffeId("spiffe://Kube.org/service")
+    assert SpiffeId("spiffe://kube.org/service") != "spiffe://Kube.org/service"
+
+
+@pytest.mark.parametrize(
+    "id_str",
+    [
+        "ſpiffe://example.org/service",
+        "ｓpiffe://example.org/service",
+        "SPİFFE://example.org/service",
+        "spiffe：//example.org/service",
+    ],
+)
+def test_spiffe_id_rejects_non_ascii_scheme(id_str: str) -> None:
+    with pytest.raises(SpiffeIdError) as exc:
+        SpiffeId(id_str)
+    assert str(exc.value) == f"Invalid SPIFFE ID '{id_str}': does not start with 'spiffe://'"
+
+
+@pytest.mark.parametrize(
+    "id_str",
+    [
+        "spiffe://example.org/K",
+        "spiffe://example.org/İstio",
+        "spiffe://example.org/ſervice",
+        "spiffe://example.org/ｓervice",
+        "spiffe://example.org/café",
+        "spiffe://example.org/service/K8s",
+    ],
+)
+def test_spiffe_id_rejects_non_ascii_path(id_str: str) -> None:
+    with pytest.raises(SpiffeIdError) as exc:
+        SpiffeId(id_str)
+    assert str(exc.value) == f"Invalid SPIFFE ID '{id_str}': invalid character in path segment"
+
+
+def test_spiffe_id_equal_to_string_hashes_like_string() -> None:
+    sid = SpiffeId("spiffe://example.org/service")
+    s = "spiffe://example.org/service"
+
+    assert sid == s
+    assert hash(sid) == hash(s)
+    assert s in {sid}
+    assert sid in {s}
+    by_id: dict[object, str] = {sid: "v"}
+    by_str: dict[object, str] = {s: "v"}
+    assert by_id[s] == "v"
+    assert by_str[sid] == "v"
+
+
+def test_spiffe_id_trust_domain_and_string_eq_hash_invariant() -> None:
+    """Whenever two values compare equal, in either order, their hashes agree."""
+    values: list[object] = [
+        SpiffeId("spiffe://example.org/service"),
+        SpiffeId("SPIFFE://EXAMPLE.ORG/service"),
+        SpiffeId("spiffe://example.org/Service"),
+        SpiffeId("spiffe://example.org"),
+        SpiffeId("spiffe://example.com/service"),
+        TrustDomain("example.org"),
+        TrustDomain("EXAMPLE.ORG"),
+        TrustDomain("spiffe://example.org/service"),
+        TrustDomain("example.com"),
+        "spiffe://example.org/service",
+        "SPIFFE://EXAMPLE.ORG/service",
+        "spiffe://example.org/Service",
+        "spiffe://example.org",
+        "example.org",
+        "EXAMPLE.ORG",
+        "example.com",
+    ]
+
+    equal_pairs = 0
+    for a in values:
+        for b in values:
+            if a == b:
+                equal_pairs += 1
+                assert b == a, (a, b)
+                assert hash(a) == hash(b), (a, b)
+                assert b in {a}, (a, b)
+                assert {a: True}.get(b) is True, (a, b)
+
+    # Sanity check that the loop exercised cross-type equality.
+    assert SpiffeId("spiffe://example.org/service") == "spiffe://example.org/service"
+    assert TrustDomain("example.org") == "example.org"
+    assert SpiffeId("spiffe://example.org") != TrustDomain("example.org")
+    assert equal_pairs > len(values)

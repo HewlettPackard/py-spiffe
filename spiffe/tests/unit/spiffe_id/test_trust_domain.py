@@ -16,7 +16,7 @@ under the License.
 
 import pytest
 
-from spiffe.spiffe_id.spiffe_id import TrustDomain, TrustDomainError
+from spiffe.spiffe_id.spiffe_id import SpiffeId, SpiffeIdError, TrustDomain, TrustDomainError
 
 
 @pytest.mark.parametrize(
@@ -152,3 +152,64 @@ def test_trust_domain_mixed_case_invalid_still_rejected() -> None:
         TrustDomain("Example$.Org")
     with pytest.raises(TrustDomainError):
         TrustDomain("SPIFFE://Example$.Org/path")
+
+
+@pytest.mark.parametrize(
+    "input",
+    [
+        "Kube.org",
+        "examKle.org",
+        "EXAMPLE.K",
+        "İstio.org",
+        "ſpiffe.org",
+        "Ｅｘample.org",
+        "ｅxample.org",
+        "example．org",
+        "spiffe://Kube.org",
+        "spiffe://Kube.org/service",
+        "SPIFFE://EXAMPLE.K/service",
+        "spiffe://ｅxample.org/service",
+    ],
+)
+def test_trust_domain_rejects_non_ascii(input: str) -> None:
+    with pytest.raises(TrustDomainError) as exc:
+        TrustDomain(input)
+    assert str(exc.value) == f"Invalid trust domain '{input}': contains disallowed characters"
+
+
+@pytest.mark.parametrize(
+    "input",
+    [
+        "ſpiffe://example.org",
+        "ｓpiffe://example.org/service",
+        "SPİFFE://example.org",
+    ],
+)
+def test_trust_domain_rejects_non_ascii_scheme(input: str) -> None:
+    with pytest.raises(TrustDomainError) as exc:
+        TrustDomain(input)
+    assert (
+        str(exc.value)
+        == f"Invalid trust domain '{input}': ID form does not start with 'spiffe://'"
+    )
+
+
+def test_trust_domain_kelvin_sign_does_not_alias_ascii_trust_domain() -> None:
+    with pytest.raises(TrustDomainError):
+        TrustDomain("Kube.org")
+    assert TrustDomain("kube.org") != "Kube.org"
+
+
+@pytest.mark.parametrize(
+    "id_str",
+    [
+        "spiffe://example.org/caf\u00e9",
+        "spiffe://example.org/a//b",
+        "spiffe://example.org/..",
+    ],
+)
+def test_trust_domain_from_spiffe_id_does_not_validate_path(id_str: str) -> None:
+    """TrustDomain extracts the trust domain without validating the path; SpiffeId validates it."""
+    assert TrustDomain(id_str) == TrustDomain("example.org")
+    with pytest.raises(SpiffeIdError):
+        SpiffeId(id_str)
