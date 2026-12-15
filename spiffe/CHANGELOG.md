@@ -3,15 +3,7 @@
 ## [Unreleased]
 
 ### Fixed
-- **Workload API:** X.509 and JWT watchers (`WorkloadApiClient.stream_x509_contexts` and `stream_jwt_bundles`, and `X509Source` and `JwtSource`, which use them) no longer stop silently after about 1,000 consecutive retryable failures, roughly 85 minutes at the default backoff. The backoff computation overflowed at that point and ended the watcher thread without calling `on_error`, so the source stayed open with its last update and never applied new ones. The backoff now stays at its maximum, and a failure while computing the backoff or waiting to retry is reported through `on_error`.
-
-  To get the fix, upgrade `spiffe`. `spiffe-tls` users get the fix by upgrading `spiffe`, not `spiffe-tls`. New installs resolve `0.4.1` once it is published, but existing environments and lockfiles keep `0.4.0` until upgraded:
-  - pip: `pip install -U "spiffe>=0.4.1"`
-  - uv: `uv lock --upgrade-package spiffe` updates `uv.lock`, then `uv sync` installs it
-  - Poetry: `poetry update spiffe` updates `poetry.lock` and installs it
-  - pip-tools: `pip-compile --upgrade-package spiffe` updates the compiled requirements file, then `pip-sync` installs it
-
-  An explicit pin such as `spiffe==0.4.0` has to be raised by hand.
+- **Workload API:** `X509Source` and `JwtSource`, and the watchers behind them (`WorkloadApiClient.stream_x509_contexts` and `stream_jwt_bundles`), no longer stop silently after about 1,000 consecutive retryable failures, roughly 85 minutes at the default backoff. Before, the watcher ended without calling `on_error`, so the source stayed open with its last update and never applied a new one. The backoff now stays at its maximum, and a failure while computing the backoff or waiting to retry is reported through `on_error`. `spiffe-tls` users get the fix by upgrading `spiffe`.
 
 ## [0.4.0] - 2026-10-29
 
