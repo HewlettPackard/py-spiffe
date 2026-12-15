@@ -2,7 +2,24 @@
 
 ## [Unreleased]
 
+### Security
+- **SPIFFE ID:** Hardening: `SpiffeId` and `TrustDomain` now reject
+  non-ASCII characters in the scheme and trust domain before lowercasing
+  them.
+  Since 0.2.7, a trust domain containing U+212A KELVIN SIGN was accepted
+  and lowercased to ASCII `k`, so it parsed as a different, ASCII-only
+  trust domain. No other character was affected. This covers SPIFFE IDs
+  read from X.509-SVID URI SANs, JWT-SVID `sub` claims and `spiffe-tls`
+  peer certificates. ASCII case handling is unchanged.
+
+  `spiffe-tls` users also need to upgrade `spiffe` to get this change.
+
 ### Fixed
+- **SPIFFE ID:** `SpiffeId` now hashes like the string it compares
+  equal to, so set and dict lookups find a `SpiffeId` by its string
+  form and the reverse. Previously `==` returned `True` but these
+  lookups missed, and a set or dict could hold a `SpiffeId` and its
+  equal string as two entries.
 - **Workload API:** X.509 and JWT watchers no longer stop silently
   after approximately 1,000 consecutive retryable failures (85 minutes
   with the default backoff), which could leave `X509Source` and

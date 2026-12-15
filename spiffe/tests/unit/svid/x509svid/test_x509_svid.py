@@ -28,7 +28,7 @@ from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.x509 import Certificate
 from cryptography.x509.oid import ExtensionOID, NameOID, ObjectIdentifier
 
-from spiffe.spiffe_id.spiffe_id import SpiffeId
+from spiffe.spiffe_id.spiffe_id import SpiffeId, SpiffeIdError, TrustDomainError
 from spiffe.errors import ArgumentError
 from spiffe.svid.errors import (
     InvalidLeafCertificateError,
@@ -846,6 +846,35 @@ def test_parse_rejects_multiple_uri_sans_even_if_one_is_spiffe() -> None:
     assert "URI SAN" in str(exc.value)
 
 
+def test_extract_spiffe_id_rejects_non_ascii_uri_san() -> None:
+    """
+    U+212A KELVIN SIGN lowercases to ASCII 'k'; a URI SAN carrying it as raw
+    UTF-8 must not parse as 'spiffe://kube.org/service'.
+    """
+    cert_der, _key_der = _make_cert_der_with_raw_uri_san(
+        "spiffe://QQQube.org/service", b"QQQ", "\u212a".encode("utf-8")
+    )
+    cert = x509.load_der_x509_certificate(cert_der)
+    san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert san.get_values_for_type(x509.UniformResourceIdentifier) == [
+        "spiffe://\u212aube.org/service"
+    ]
+
+    with pytest.raises(SpiffeIdError) as exc:
+        _extract_spiffe_id(cert)
+    assert isinstance(exc.value.__context__, TrustDomainError)
+
+
+def test_parse_raw_rejects_non_ascii_uri_san() -> None:
+    cert_der, key_der = _make_cert_der_with_raw_uri_san(
+        "spiffe://QQQube.org/service", b"QQQ", "\u212a".encode("utf-8")
+    )
+
+    with pytest.raises(SpiffeIdError) as exc:
+        X509Svid.parse_raw(cert_der, key_der)
+    assert isinstance(exc.value.__context__, TrustDomainError)
+
+
 # ---------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------
@@ -909,3 +938,24 @@ def read_bytes(filename: str) -> bytes:
     path = TEST_CERTS_DIR / filename
     with open(path, "rb") as file:
         return file.read()
+
+
+def _make_cert_der_with_raw_uri_san(
+    placeholder_uri: str, placeholder: bytes, replacement: bytes
+) -> tuple[bytes, bytes]:
+    """
+    Returns a DER certificate and DER PKCS#8 key whose single URI SAN has
+    ``placeholder`` replaced by raw ``replacement`` bytes. cryptography refuses
+    to build non-ASCII URI SANs, but parses them, so this is how a peer could
+    present one. The signature no longer verifies; parsing does not check it.
+    """
+    assert len(placeholder) == len(replacement)
+    cert, key = _make_cert(uri_sans=[placeholder_uri], dns_sans=[])
+    cert_der = cert.public_bytes(serialization.Encoding.DER)
+    assert cert_der.count(placeholder) == 1
+    key_der = key.private_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    return cert_der.replace(placeholder, replacement), key_der

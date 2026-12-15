@@ -27,8 +27,11 @@ _SCHEME_LEN = len(SCHEME_PREFIX)
 
 
 def _has_spiffe_scheme(s: str) -> bool:
-    """True if ``s`` begins with the SPIFFE URI scheme (case-insensitive)."""
-    return len(s) >= _SCHEME_LEN and s[:_SCHEME_LEN].lower() == SCHEME_PREFIX
+    """True if ``s`` begins with the SPIFFE URI scheme (ASCII case-insensitive)."""
+    scheme = s[:_SCHEME_LEN]
+    # Check for ASCII before lowercasing: str.lower() maps some non-ASCII
+    # characters to ASCII ones.
+    return len(scheme) == _SCHEME_LEN and scheme.isascii() and scheme.lower() == SCHEME_PREFIX
 
 
 class SpiffeIdError(PySpiffeError):
@@ -71,9 +74,11 @@ class TrustDomain:
     """
     Represents the name of a SPIFFE Trust Domain.
 
-    Trust domain names are stored in lowercase canonical form; input may use
-    mixed case in the domain labels. The TrustDomain can be initialized with a
-    name or a full SPIFFE ID, from which the trust domain part is extracted.
+    Trust domain names must contain only ASCII letters, digits, '.', '-' and
+    '_', and are normalized to lowercase. The TrustDomain can be initialized
+    with a name or a full SPIFFE ID. When given a SPIFFE ID, TrustDomain
+    extracts the trust domain without validating the path; use SpiffeId to
+    validate a whole SPIFFE ID.
 
     Examples:
         >>> td = TrustDomain("example.org")
@@ -114,9 +119,9 @@ class SpiffeId:
     Represents a SPIFFE Identifier according to the SPIFFE standard.
 
     A SPIFFE ID is composed of a scheme ('spiffe'), a trust domain, and a path.
-    The scheme and trust domain are matched case-insensitively on input; the
-    trust domain is normalized to lowercase. The path is case-sensitive and
-    preserved exactly as provided.
+    The scheme and trust domain are matched ASCII case-insensitively on input;
+    the trust domain is normalized to lowercase. Non-ASCII input is rejected.
+    The path is case-sensitive and preserved exactly as provided.
 
     Examples:
         Creating a SpiffeId with a path:
@@ -173,7 +178,9 @@ class SpiffeId:
         return False
 
     def __hash__(self) -> int:
-        return hash((self._trust_domain, self._path))
+        # Hash the canonical string so that a SpiffeId and a str it compares
+        # equal to hash the same.
+        return hash(str(self))
 
     @property
     def trust_domain(self) -> TrustDomain:
@@ -204,7 +211,10 @@ def extract_and_validate_trust_domain(id_or_name: str) -> str:
     """Return the trust domain in lowercase canonical form.
 
     Accepts a bare hostname-style name or a ``spiffe://`` URI (scheme
-    case-insensitive); SPIFFE ID form must use ``://`` after the scheme.
+    ASCII case-insensitive); SPIFFE ID form must use ``://`` after the scheme.
+    The trust domain must contain only ASCII letters, digits, ``.``, ``-`` and
+    ``_``; uppercase letters are lowercased. In SPIFFE ID form, the path is
+    not validated.
     """
     if "://" in id_or_name:
         if not _has_spiffe_scheme(id_or_name):
@@ -213,11 +223,15 @@ def extract_and_validate_trust_domain(id_or_name: str) -> str:
     else:
         trust_domain = id_or_name
 
-    trust_domain = trust_domain.lower()
-
-    # Validate trust domain (after lowercase canonicalization)
     if not trust_domain:
         raise TrustDomainError("cannot be empty")
+
+    # Reject non-ASCII before lowercasing: str.lower() maps some non-ASCII
+    # characters to ASCII ones, such as U+212A KELVIN SIGN to 'k'.
+    if not trust_domain.isascii():
+        raise TrustDomainError("contains disallowed characters", id_or_name)
+
+    trust_domain = trust_domain.lower()
 
     # Validate against the SPIFFE trust-domain character set.
     if not re.fullmatch(r"[a-z0-9._-]+", trust_domain):
