@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.1] - 2026-12-15
 
 ### Security
 - **SPIFFE ID:** Hardening: `SpiffeId` and `TrustDomain` now reject
@@ -28,6 +28,9 @@
   computing or waiting for a retry through `on_error`.
 
   `spiffe-tls` users also need to upgrade `spiffe` to get this fix.
+
+### Changed
+- **Dependencies:** The `grpcio` minimum is now 1.84.1 (was 1.78.0), and `pem` releases up to 26 are now allowed (was `<24`).
 
 ## [0.4.0] - 2026-10-29
 
