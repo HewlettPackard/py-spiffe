@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **Workload API:** X.509 and JWT watchers no longer stop silently
+  after approximately 1,000 consecutive retryable failures (85 minutes
+  with the default backoff), which could leave `X509Source` and
+  `JwtSource` serving stale material indefinitely. Watchers now
+  continue retrying at the maximum backoff and report failures while
+  computing or waiting for a retry through `on_error`.
+
+  `spiffe-tls` users also need to upgrade `spiffe` to get this fix.
+
 ## [0.4.0] - 2026-10-29
 
 ### Added
