@@ -19,6 +19,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Generic, TypeVar
+from unittest.mock import Mock
 
 _T = TypeVar('_T')
 
@@ -57,6 +58,21 @@ class FakeCall(grpc.Call, grpc.RpcError):
 
     def details(self) -> str:
         return self._details
+
+
+def unary_rpc(response: object = None, error: Exception | None = None) -> Mock:
+    """A mock unary-unary stub method, which the client starts with `future()`.
+
+    The future returns `response` or raises `error`. Calls are recorded on `.future`.
+    """
+    future = Mock()
+    if error is not None:
+        future.result.side_effect = error
+    else:
+        future.result.return_value = response
+    rpc = Mock()
+    rpc.future.return_value = future
+    return rpc
 
 
 class ResponseHolder(Generic[_T]):

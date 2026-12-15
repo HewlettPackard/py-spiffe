@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **Workload API:** Calling a closed `WorkloadApiClient` could crash
+  the Python process with a segmentation fault. This could also happen
+  when creating an `X509Source` or `JwtSource` with a closed client or
+  an immediately expiring timeout, or when fetching a JWT-SVID after
+  closing a `JwtSource` that owned its client. These operations now
+  report errors through their existing error-handling mechanisms.
+
+  `spiffe-tls` users get this fix by upgrading `spiffe`.
+
 ## [0.4.1] - 2026-12-15
 
 ### Security

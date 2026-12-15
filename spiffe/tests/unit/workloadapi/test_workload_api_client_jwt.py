@@ -55,6 +55,7 @@ from testutils.utils import (
     handle_success,
     handle_error,
     assert_error,
+    unary_rpc,
 )
 
 _T = TypeVar('_T')
@@ -119,8 +120,8 @@ def test_fetch_jwt_svid_aud_sub(mocker: MockerFixture, client: WorkloadApiClient
     spiffe_id = SpiffeId('spiffe://test.com/my_service')
     jwt_svid = generate_test_jwt_token(spiffe_id=str(spiffe_id))
 
-    client._spiffe_workload_api_stub.FetchJWTSVID = mocker.Mock(
-        return_value=workload_pb2.JWTSVIDResponse(
+    client._spiffe_workload_api_stub.FetchJWTSVID = unary_rpc(
+        workload_pb2.JWTSVIDResponse(
             svids=[
                 workload_pb2.JWTSVID(
                     spiffe_id=str(spiffe_id),
@@ -142,8 +143,8 @@ def test_fetch_jwt_svid_aud(mocker: MockerFixture, client: WorkloadApiClient) ->
     spiffe_id = 'spiffe://test.com/my_service'
     jwt_svid = generate_test_jwt_token(spiffe_id=spiffe_id)
 
-    client._spiffe_workload_api_stub.FetchJWTSVID = mocker.Mock(
-        return_value=workload_pb2.JWTSVIDResponse(
+    client._spiffe_workload_api_stub.FetchJWTSVID = unary_rpc(
+        workload_pb2.JWTSVIDResponse(
             svids=[
                 workload_pb2.JWTSVID(
                     svid=jwt_svid,
@@ -166,8 +167,8 @@ def test_fetch_jwt_svids(mocker: MockerFixture, client: WorkloadApiClient) -> No
     spiffe_id2 = 'spiffe://test.com/my_service2'
     jwt_svid2 = generate_test_jwt_token(spiffe_id=spiffe_id2)
 
-    client._spiffe_workload_api_stub.FetchJWTSVID = mocker.Mock(
-        return_value=workload_pb2.JWTSVIDResponse(
+    client._spiffe_workload_api_stub.FetchJWTSVID = unary_rpc(
+        workload_pb2.JWTSVIDResponse(
             svids=[
                 workload_pb2.JWTSVID(
                     svid=jwt_svid,
@@ -200,8 +201,8 @@ def test_fetch_jwt_svid_propagates_hint(
 ) -> None:
     jwt_svid = generate_test_jwt_token(spiffe_id='spiffe://test.com/my_service')
 
-    client._spiffe_workload_api_stub.FetchJWTSVID = mocker.Mock(
-        return_value=workload_pb2.JWTSVIDResponse(
+    client._spiffe_workload_api_stub.FetchJWTSVID = unary_rpc(
+        workload_pb2.JWTSVIDResponse(
             svids=[workload_pb2.JWTSVID(svid=jwt_svid, hint='external')]
         )
     )
@@ -217,8 +218,8 @@ def test_fetch_jwt_svids_propagates_hints(
     jwt_svid = generate_test_jwt_token(spiffe_id='spiffe://test.com/my_service')
     jwt_svid2 = generate_test_jwt_token(spiffe_id='spiffe://test.com/my_service2')
 
-    client._spiffe_workload_api_stub.FetchJWTSVID = mocker.Mock(
-        return_value=workload_pb2.JWTSVIDResponse(
+    client._spiffe_workload_api_stub.FetchJWTSVID = unary_rpc(
+        workload_pb2.JWTSVIDResponse(
             svids=[
                 workload_pb2.JWTSVID(svid=jwt_svid, hint='internal'),
                 workload_pb2.JWTSVID(svid=jwt_svid2),
@@ -238,8 +239,8 @@ def test_fetch_jwt_svids_keeps_first_svid_per_hint_and_all_without_hint(
         generate_test_jwt_token(spiffe_id=f'spiffe://test.com/service{i}') for i in range(4)
     ]
 
-    client._spiffe_workload_api_stub.FetchJWTSVID = mocker.Mock(
-        return_value=workload_pb2.JWTSVIDResponse(
+    client._spiffe_workload_api_stub.FetchJWTSVID = unary_rpc(
+        workload_pb2.JWTSVIDResponse(
             svids=[
                 workload_pb2.JWTSVID(svid=tokens[0], hint='internal'),
                 workload_pb2.JWTSVID(svid=tokens[1], hint='internal'),
@@ -263,8 +264,8 @@ def test_fetch_jwt_svids_skips_duplicate_hint_before_parsing(
 ) -> None:
     jwt_svid = generate_test_jwt_token(spiffe_id='spiffe://test.com/my_service')
 
-    client._spiffe_workload_api_stub.FetchJWTSVID = mocker.Mock(
-        return_value=workload_pb2.JWTSVIDResponse(
+    client._spiffe_workload_api_stub.FetchJWTSVID = unary_rpc(
+        workload_pb2.JWTSVIDResponse(
             svids=[
                 workload_pb2.JWTSVID(svid=jwt_svid, hint='internal'),
                 workload_pb2.JWTSVID(svid='not-a-jwt', hint='internal'),
@@ -283,8 +284,8 @@ def test_validate_jwt_svid_has_no_hint(
     audience = 'spire'
     spiffe_id = 'spiffe://test.com/my_service'
     jwt_svid = generate_test_jwt_token(audience={audience}, spiffe_id=spiffe_id)
-    client._spiffe_workload_api_stub.ValidateJWTSVID = mocker.Mock(
-        return_value=workload_pb2.ValidateJWTSVIDResponse(spiffe_id=spiffe_id)
+    client._spiffe_workload_api_stub.ValidateJWTSVID = unary_rpc(
+        workload_pb2.ValidateJWTSVIDResponse(spiffe_id=spiffe_id)
     )
 
     svid = client.validate_jwt_svid(token=jwt_svid, audience=audience)
@@ -305,14 +306,12 @@ def test_fetch_jwt_svid_per_call_timeout_passed_to_stub(
 ) -> None:
     spiffe_id = 'spiffe://test.com/my_service'
     jwt_svid = generate_test_jwt_token(spiffe_id=spiffe_id)
-    stub = mocker.Mock(
-        return_value=workload_pb2.JWTSVIDResponse(svids=[workload_pb2.JWTSVID(svid=jwt_svid)])
-    )
+    stub = unary_rpc(workload_pb2.JWTSVIDResponse(svids=[workload_pb2.JWTSVID(svid=jwt_svid)]))
     client._spiffe_workload_api_stub.FetchJWTSVID = stub
 
     client.fetch_jwt_svid(audience=TEST_AUDIENCE, timeout=3.0)
 
-    assert stub.call_args.kwargs['timeout'] == 3.0
+    assert stub.future.call_args.kwargs['timeout'] == 3.0
 
 
 def test_fetch_jwt_svid_uses_default_timeout(
@@ -320,14 +319,12 @@ def test_fetch_jwt_svid_uses_default_timeout(
 ) -> None:
     spiffe_id = 'spiffe://test.com/my_service'
     jwt_svid = generate_test_jwt_token(spiffe_id=spiffe_id)
-    stub = mocker.Mock(
-        return_value=workload_pb2.JWTSVIDResponse(svids=[workload_pb2.JWTSVID(svid=jwt_svid)])
-    )
+    stub = unary_rpc(workload_pb2.JWTSVIDResponse(svids=[workload_pb2.JWTSVID(svid=jwt_svid)]))
     client_with_default_timeout._spiffe_workload_api_stub.FetchJWTSVID = stub
 
     client_with_default_timeout.fetch_jwt_svid(audience=TEST_AUDIENCE)
 
-    assert stub.call_args.kwargs['timeout'] == 7.5
+    assert stub.future.call_args.kwargs['timeout'] == 7.5
 
 
 def test_fetch_jwt_svid_per_call_timeout_overrides_default(
@@ -335,14 +332,12 @@ def test_fetch_jwt_svid_per_call_timeout_overrides_default(
 ) -> None:
     spiffe_id = 'spiffe://test.com/my_service'
     jwt_svid = generate_test_jwt_token(spiffe_id=spiffe_id)
-    stub = mocker.Mock(
-        return_value=workload_pb2.JWTSVIDResponse(svids=[workload_pb2.JWTSVID(svid=jwt_svid)])
-    )
+    stub = unary_rpc(workload_pb2.JWTSVIDResponse(svids=[workload_pb2.JWTSVID(svid=jwt_svid)]))
     client_with_default_timeout._spiffe_workload_api_stub.FetchJWTSVID = stub
 
     client_with_default_timeout.fetch_jwt_svid(audience=TEST_AUDIENCE, timeout=1.0)
 
-    assert stub.call_args.kwargs['timeout'] == 1.0
+    assert stub.future.call_args.kwargs['timeout'] == 1.0
 
 
 def test_fetch_jwt_svid_no_timeout_defaults_to_none(
@@ -350,14 +345,12 @@ def test_fetch_jwt_svid_no_timeout_defaults_to_none(
 ) -> None:
     spiffe_id = 'spiffe://test.com/my_service'
     jwt_svid = generate_test_jwt_token(spiffe_id=spiffe_id)
-    stub = mocker.Mock(
-        return_value=workload_pb2.JWTSVIDResponse(svids=[workload_pb2.JWTSVID(svid=jwt_svid)])
-    )
+    stub = unary_rpc(workload_pb2.JWTSVIDResponse(svids=[workload_pb2.JWTSVID(svid=jwt_svid)]))
     client._spiffe_workload_api_stub.FetchJWTSVID = stub
 
     client.fetch_jwt_svid(audience=TEST_AUDIENCE)
 
-    assert stub.call_args.kwargs['timeout'] is None
+    assert stub.future.call_args.kwargs['timeout'] is None
 
 
 def test_validate_jwt_svid_timeout_passed_to_stub(
@@ -366,16 +359,16 @@ def test_validate_jwt_svid_timeout_passed_to_stub(
     audience = 'spire'
     spiffe_id = 'spiffe://test.com/my_service'
     jwt_svid = generate_test_jwt_token(audience={audience}, spiffe_id=spiffe_id)
-    stub = mocker.Mock(return_value=workload_pb2.ValidateJWTSVIDResponse(spiffe_id=spiffe_id))
+    stub = unary_rpc(workload_pb2.ValidateJWTSVIDResponse(spiffe_id=spiffe_id))
     client_with_default_timeout._spiffe_workload_api_stub.ValidateJWTSVID = stub
 
     client_with_default_timeout.validate_jwt_svid(token=jwt_svid, audience=audience)
-    assert stub.call_args.kwargs['timeout'] == 7.5
+    assert stub.future.call_args.kwargs['timeout'] == 7.5
 
     client_with_default_timeout.validate_jwt_svid(
         token=jwt_svid, audience=audience, timeout=2.0
     )
-    assert stub.call_args.kwargs['timeout'] == 2.0
+    assert stub.future.call_args.kwargs['timeout'] == 2.0
 
 
 def test_validate_jwt_svid_deadline_exceeded_surfaced(
@@ -384,7 +377,7 @@ def test_validate_jwt_svid_deadline_exceeded_surfaced(
     jwt_svid = generate_test_jwt_token()
     grpc_error = FakeCall()
     grpc_error._code = grpc.StatusCode.DEADLINE_EXCEEDED
-    client._spiffe_workload_api_stub.ValidateJWTSVID = mocker.Mock(side_effect=grpc_error)
+    client._spiffe_workload_api_stub.ValidateJWTSVID = unary_rpc(error=grpc_error)
 
     with pytest.raises(ValidateJwtSvidError) as exception:
         client.validate_jwt_svid(token=jwt_svid, audience='audience', timeout=0.001)
@@ -400,9 +393,7 @@ def test_fetch_jwt_svid_no_audience(client: WorkloadApiClient) -> None:
 
 
 def test_fetch_jwt_svid_fetch_error(mocker: MockerFixture, client: WorkloadApiClient) -> None:
-    client._spiffe_workload_api_stub.FetchJWTSVID = mocker.Mock(
-        side_effect=Exception('Mocked Error')
-    )
+    client._spiffe_workload_api_stub.FetchJWTSVID = unary_rpc(error=Exception('Mocked Error'))
 
     with pytest.raises(FetchJwtSvidError) as exception:
         client.fetch_jwt_svid(audience=TEST_AUDIENCE)
@@ -413,8 +404,8 @@ def test_fetch_jwt_svid_fetch_error(mocker: MockerFixture, client: WorkloadApiCl
 def test_fetch_jwt_svid_wrong_token(mocker: MockerFixture, client: WorkloadApiClient) -> None:
     jwt_svid = generate_test_jwt_token(spiffe_id='')
 
-    client._spiffe_workload_api_stub.FetchJWTSVID = mocker.Mock(
-        return_value=workload_pb2.JWTSVIDResponse(
+    client._spiffe_workload_api_stub.FetchJWTSVID = unary_rpc(
+        workload_pb2.JWTSVIDResponse(
             svids=[
                 workload_pb2.JWTSVID(
                     svid=jwt_svid,
@@ -431,8 +422,8 @@ def test_fetch_jwt_svid_wrong_token(mocker: MockerFixture, client: WorkloadApiCl
 def test_fetch_jwt_svid_no_token_returned(
     mocker: MockerFixture, client: WorkloadApiClient
 ) -> None:
-    client._spiffe_workload_api_stub.FetchJWTSVID = mocker.Mock(
-        return_value=workload_pb2.JWTSVIDResponse(svids=[])
+    client._spiffe_workload_api_stub.FetchJWTSVID = unary_rpc(
+        workload_pb2.JWTSVIDResponse(svids=[])
     )
     with pytest.raises(FetchJwtSvidError) as exception:
         client.fetch_jwt_svid(audience=TEST_AUDIENCE)
@@ -614,8 +605,8 @@ def test_validate_jwt_svid(mocker: MockerFixture, client: WorkloadApiClient) -> 
     spiffe_id = 'spiffe://test.com/my_service'
     jwt_svid = generate_test_jwt_token(audience={audience}, spiffe_id=spiffe_id)
 
-    client._spiffe_workload_api_stub.ValidateJWTSVID = mocker.Mock(
-        return_value=workload_pb2.ValidateJWTSVIDResponse(
+    client._spiffe_workload_api_stub.ValidateJWTSVID = unary_rpc(
+        workload_pb2.ValidateJWTSVIDResponse(
             spiffe_id=spiffe_id,
         )
     )
@@ -654,8 +645,8 @@ def test_validate_jwt_svid_raise_error(
 ) -> None:
     jwt_svid = generate_test_jwt_token()
 
-    client._spiffe_workload_api_stub.ValidateJWTSVID = mocker.Mock(
-        side_effect=Exception('Mocked error')
+    client._spiffe_workload_api_stub.ValidateJWTSVID = unary_rpc(
+        error=Exception('Mocked error')
     )
 
     with pytest.raises(ValidateJwtSvidError) as exception:
