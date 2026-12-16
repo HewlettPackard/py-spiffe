@@ -127,7 +127,7 @@ def main() -> None:
         x509_source = X509Source(timeout_in_seconds=30)
 
         if args.authorize == "self":
-            allowed_id = x509_source.svid.spiffe_id
+            allowed_id = x509_source.get_x509_context().default_svid.spiffe_id
         else:
             allowed_id = SpiffeId(args.authorize)
 
@@ -147,7 +147,7 @@ def main() -> None:
         server_thread.start()
 
         while not stop_event.is_set():
-            leaf = x509_source.svid.cert_chain[0]
+            leaf = x509_source.get_x509_context().default_svid.cert_chain[0]
             print(
                 f"[server] svid serial={hex(leaf.serial_number)} "
                 f"not_after={leaf.not_valid_after_utc}"

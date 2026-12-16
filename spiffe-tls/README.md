@@ -20,57 +20,75 @@ the [spiffe](https://pypi.org/project/spiffe/) package.
 
 ### Server Setup
 
+This snippet creates an mTLS listener that accepts only the given client SPIFFE ID. It leaves out the accept loop
+that serves connections.
+
 ```python
 # Create a TLS server with SPIFFE-based MTLS
-from spiffetls import listen, ListenOptions
 from spiffe import SpiffeId, X509Source
+from spiffetls import ListenOptions, listen
 from spiffetls.mode import ServerTlsMode
 from spiffetls.tlsconfig.authorize import authorize_id
 
-x509_source = X509Source()
-options = ListenOptions(
-    tls_mode=ServerTlsMode.MTLS,
-    authorize_fn=authorize_id(SpiffeId("spiffe://example.org/client-service")),
-)
-
-listener = listen("localhost:8443", x509_source, options)
+with X509Source(timeout_in_seconds=30) as x509_source:
+    options = ListenOptions(
+        tls_mode=ServerTlsMode.MTLS,
+        authorize_fn=authorize_id(SpiffeId("spiffe://example.org/client-service")),
+    )
+    listener = listen("localhost:8443", x509_source, options)
+    try:
+        ...  # accept and serve connections
+    finally:
+        listener.close()
 ```
 
 ### Client Connection
 
+This snippet connects to a server that must present the given SPIFFE ID. It leaves out reading from and writing to
+the connection. `dial` blocks until the TLS handshake completes; there's no timeout.
+
 ```python
 # Establish a secure connection to a TLS server
-from spiffetls import dial
 from spiffe import SpiffeId, X509Source
+from spiffetls import dial
 from spiffetls.tlsconfig.authorize import authorize_id
 
-x509_source = X509Source()
-
-conn = dial(
-    "localhost:8443",
-    x509_source,
-    authorize_fn=authorize_id(SpiffeId("spiffe://example.org/server")),
-)
+with X509Source(timeout_in_seconds=30) as x509_source:
+    conn = dial(
+        "localhost:8443",
+        x509_source,
+        authorize_fn=authorize_id(SpiffeId("spiffe://example.org/server")),
+    )
+    try:
+        ...  # use the connection
+    finally:
+        conn.close()
 ```
 
 ### Using with Standard HTTP Libraries
 
-For integration with standard Python HTTP libraries (like `requests`, `httpx`, `urllib3`), use `SpiffeSSLContext`:
+`SpiffeSSLContext` is an `ssl.SSLContext` that you can pass to an HTTP library, for example as `verify` in
+`httpx`.
+
+This snippet authenticates the server but accepts any SPIFFE ID from a trusted trust domain, and doesn't check the
+hostname: `SpiffeSSLContext` takes no `authorize_fn`. A client that requires a particular SPIFFE ID should use
+[`dial`](#client-connection) with `authorize_fn`. `httpx` isn't a dependency of `spiffe-tls`; install it separately
+(`pip install httpx`).
 
 ```python
 # Use SPIFFE authentication with httpx
-from spiffetls import SpiffeSSLContext
-from spiffe import X509Source
 import httpx
+from spiffe import X509Source
+from spiffetls import SpiffeSSLContext
 
-x509_source = X509Source()
-
-# Create an SSL context that automatically refreshes certificates
-ssl_context = SpiffeSSLContext(x509_source)
-
-# Use with httpx
-client = httpx.Client(verify=ssl_context)
-response = client.get("https://service.example.org/data")
+with (
+    X509Source(timeout_in_seconds=30) as x509_source,
+    # Accepts any SPIFFE ID from a trusted domain.
+    # Use dial() with authorize_fn to require a specific peer.
+    httpx.Client(verify=SpiffeSSLContext(x509_source)) as client,
+):
+    response = client.get("https://service.example.org/data")
+    response.raise_for_status()
 ```
 
 The `SpiffeSSLContext` provides a standard library-compatible interface that automatically refreshes X.509 SVIDs as they rotate, without requiring manual updates to the SSL context. Each update builds a new context for new connections; connections that already exist keep theirs. This is particularly useful for long-running applications.

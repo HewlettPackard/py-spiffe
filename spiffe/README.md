@@ -21,8 +21,11 @@ and X.509 CA and JWKS Bundles.
 ## Prerequisites
 
 - A running instance of [SPIRE](https://github.com/spiffe/spire) or another SPIFFE Workload API implementation.
-- The `SPIFFE_ENDPOINT_SOCKET` environment variable set to the address of the Workload API (e.g., `unix:
-  /tmp/spire-agent/public/api.sock`), or provided programmatically.
+- The `SPIFFE_ENDPOINT_SOCKET` environment variable set to the address of the Workload API, for example
+  `unix:///tmp/spire-agent/public/api.sock`, or the address passed as `socket_path`.
+
+The address needs a scheme. Only `unix:` addresses (Unix domain sockets) are supported; a plain path, `tcp:` or
+`npipe:` address is rejected.
 
 ## Usage
 
@@ -47,6 +50,8 @@ indefinitely blocking a calling thread when the Workload API is unresponsive,
 set `default_timeout` on the client or pass a per-call `timeout` in seconds:
 
 ```python
+from spiffe import WorkloadApiClient
+
 with WorkloadApiClient(default_timeout=5.0) as client:
     jwt_svid = client.fetch_jwt_svid(audience={"test"})
     jwt_svid = client.fetch_jwt_svid(audience={"test"}, timeout=1.0)
@@ -62,9 +67,11 @@ SVID. The hint is exposed on `X509Svid` and `JwtSvid`, and is an empty string
 when not set:
 
 ```python
-with WorkloadApiClient() as client:
+from spiffe import WorkloadApiClient
+
+with WorkloadApiClient(default_timeout=5.0) as client:
     svids = client.fetch_x509_svids()
-    external = next((s for s in svids if s.hint == 'external'), None)
+    external = next((s for s in svids if s.hint == "external"), None)
 ```
 
 The hint is metadata that the local Workload API attaches to the workload's own
@@ -85,10 +92,14 @@ are still added to the X.509 context. SVIDs without a hint are never dropped.
 from spiffe import X509Source
 
 # Automatically manage X.509 SVIDs and CA bundles
-with X509Source() as source:
-    x509_svid = source.svid
+with X509Source(timeout_in_seconds=30) as source:
+    x509_svid = source.get_x509_context().default_svid
     print(f'SPIFFE ID: {x509_svid.spiffe_id}')
 ```
+
+Creating a source blocks until the first update arrives from the Workload API. Without `timeout_in_seconds` it
+waits indefinitely, for example while the agent is unreachable; with it, the constructor raises `X509SourceError`
+when the time runs out. `JwtSource` takes the same argument.
 
 When the workload receives more than one X.509-SVID, pass an `svid_picker` to
 choose which one the source uses, for example by `hint`. The picker is called with
@@ -123,10 +134,10 @@ with X509Source(svid_picker=pick_internal) as source:
 from spiffe import JwtSource
 
 # Manage and validate JWT SVIDs and JWKS bundles
-with JwtSource() as source:
-    jwt_svid = source.fetch_svid(audience={'test'})
+with JwtSource(timeout_in_seconds=30) as source:
+    jwt_svid = source.fetch_svid(audience={'test'}, timeout=5.0)
     print(f'SPIFFE ID: {jwt_svid.spiffe_id}')
-    print(f'Token: {jwt_svid.token}')
+    print(f'Expires at (Unix time): {jwt_svid.expiry}')
 ```
 
 ## Contributing

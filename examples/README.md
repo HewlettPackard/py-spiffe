@@ -30,7 +30,7 @@ Prerequisites:
 Typical flow:
 
 ```bash
-export SPIFFE_ENDPOINT_SOCKET=/tmp/agent.sock
+export SPIFFE_ENDPOINT_SOCKET=unix:///tmp/agent.sock
 uv run --package py-spiffe-examples mtls-smoke-server --host 127.0.0.1 --port 8443
 uv run --package py-spiffe-examples mtls-smoke-client --host 127.0.0.1 --port 8443 --path /health
 uv run --package py-spiffe-examples httpx-stdlib-mtls-client --host 127.0.0.1 --port 8443 --path /health

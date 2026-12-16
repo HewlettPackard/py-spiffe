@@ -72,7 +72,7 @@ class JwtSource:
             JwtSource: New DefaultJwtSource object, initialized with the JwtBundleSet fetched from the Workload API.
 
         Raises:
-            ArgumentError: If spiffe_socket_path is invalid or not provided and SPIFFE_ENDPOINT_SOCKET env variable is not set.
+            ArgumentError: If socket_path is invalid or not provided and SPIFFE_ENDPOINT_SOCKET env variable is not set.
             JwtSourceError: In case a timeout was configured and it was reached during the source initialization waiting
                              for the first update from the Workload API.
         """

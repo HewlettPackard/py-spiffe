@@ -54,7 +54,7 @@ class JwtBundle(object):
             jwt_authorities: A dictionary with key_id->PublicKey valid for the given TrustDomain.
 
         Raises:
-            JWTBundleError: In case the trust_domain is empty.
+            JwtBundleError: In case the trust_domain is empty.
         """
         self._lock = threading.Lock()
 
