@@ -307,16 +307,28 @@ def test_authorize_fn_that_raises_rejects_the_peer(
 def test_authorize_fn_exception_does_not_reach_another_connection(
     source: X509Source,
 ) -> None:
-    def raises(cert: crypto.X509) -> bool:
-        raise _LookupFailed("no entry for this peer")
+    calls: List[crypto.X509] = []
 
-    server = listen("127.0.0.1:0", source, ListenOptions(authorize_fn=raises))
+    def raises_once(cert: crypto.X509) -> bool:
+        calls.append(cert)
+        if len(calls) == 1:
+            raise _LookupFailed("no entry for this peer")
+        return True
+
+    peer = ACCEPTED_PEERS["own-domain-via-intermediate"]
+    server = listen("127.0.0.1:0", source, ListenOptions(authorize_fn=raises_once))
     try:
-        assert not _server_accepts(server, ACCEPTED_PEERS["own-domain-via-intermediate"])
-        # pyOpenSSL keeps an exception raised in the verify callback on the context and
-        # raises it from the next failing call of any connection made from that context.
-        helper = server.get_context()._verify_helper  # pyright: ignore[reportPrivateUsage]
-        assert helper._problems == []  # pyright: ignore
+        context = server.get_context()
+        assert not _server_accepts(server, peer)
+        # Before 26.5, pyOpenSSL kept an exception raised in the verify callback on the
+        # context and raised it from the next failing call of any connection made from
+        # that context. Later connections from the same context must fail, or succeed,
+        # on their own merits: _server_accepts requires a plain "certificate verify
+        # failed" rejection, and connect_to_server fails on any other server exception.
+        assert not _server_accepts(server, REJECTED_PEERS["unknown-trust-domain"])
+        assert _server_accepts(server, peer)
+        assert server.get_context() is context
+        assert len(calls) == 2
     finally:
         server.close()
 
