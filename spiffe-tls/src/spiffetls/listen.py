@@ -82,6 +82,13 @@ def listen(
     earlier keep the context they were created with. The listener's context is replaced on every
     update, so settings applied to listener.get_context() (for example a minimum TLS version or an
     ALPN selection callback) do not carry over to the next generation.
+
+    The listener's contexts don't resume TLS sessions: every handshake is a full one, and peer
+    verification and authorize_fn apply to each as tls_mode and options configure them. Turning the
+    session cache back on and setting a session ID context on listener.get_context() would make
+    resumption possible, and resumed handshakes skip both. pyOpenSSL 26.2 and later refuse that
+    change, because the listener has created a connection from the context by the time listen()
+    returns. With earlier versions it lasts until the next source update replaces the context.
     """
 
     if options is None:

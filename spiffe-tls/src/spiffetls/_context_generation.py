@@ -71,6 +71,8 @@ def build_context(
     )
     # A peer cannot renegotiate after its certificate was verified.
     _stage("disabling TLS renegotiation", ssl_context.set_options, _OP_NO_RENEGOTIATION)
+    # A resumed handshake skips peer verification.
+    _stage("disabling TLS session resumption", disable_session_resumption, ssl_context)
     _stage(
         "configuring peer verification",
         ssl_context.set_verify,
@@ -101,6 +103,24 @@ def load_certificate_chain(ssl_context: SSL.Context, svid: X509Svid) -> None:
     # Load the rest of certificate chain
     for cert in svid.cert_chain[1:]:
         ssl_context.add_extra_chain_cert(cert)  # type: ignore[arg-type]
+
+
+def disable_session_resumption(ssl_context: SSL.Context) -> None:
+    """Makes every handshake on the context a full one.
+
+    A resumed handshake does not run the verify callback, so neither the SPIFFE
+    checks nor authorize_fn would see the peer, and an expired peer certificate would
+    not be noticed. OP_NO_TICKET stops stateless tickets, but OpenSSL then keeps
+    sessions in its cache instead (TLS 1.2 session IDs, TLS 1.3 stateful tickets),
+    so the cache is turned off too. Either setting alone still allows resumption
+    once a session ID context is set.
+
+    Both settings apply in every role: a context's method does not decide which side
+    of a connection it serves (TLS_METHOD serves both), and clients created by dial()
+    and SpiffeSSLContext never offer a session.
+    """
+    ssl_context.set_options(SSL.OP_NO_TICKET)
+    ssl_context.set_session_cache_mode(SSL.SESS_CACHE_OFF)
 
 
 def load_ca_bundles(ssl_context: SSL.Context, bundles: Iterable[X509Bundle]) -> None:

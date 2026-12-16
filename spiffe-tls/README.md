@@ -125,6 +125,21 @@ Use a standard `ssl.SSLContext` to connect to web PKI services.
 its `verify_mode` to `ssl.CERT_NONE` disables peer verification. Its `verify_flags` apply to the first pass only. The
 check against the peer's trust domain bundle uses default flags.
 
+### Session Resumption
+
+Servers built with `listen`, `SpiffeSSLContext` or `create_ssl_context` don't resume TLS sessions: the package
+disables session tickets and the session cache on every context it builds. Every handshake is a full one, so peer
+verification and `authorize_fn` apply to each handshake as configured. A resumed handshake would skip them, including
+the check that the peer's certificate has not expired. This holds for TLS 1.2 and TLS 1.3, also when a session ID
+context is set on the context.
+
+An application that turns the session cache back on and sets a session ID context on a context from `listen` or
+`create_ssl_context` makes resumption possible again, and resumed handshakes then skip peer verification and
+`authorize_fn`. Their API documentation says when such a change is possible and how long it lasts.
+
+Without resumption, every connection costs a full handshake, with one more round trip on TLS 1.2 than a resumed one.
+If clients connect often, reuse connections, for example with HTTP keep-alive or a connection pool.
+
 ### Credential Rotation
 
 `listen` and `SpiffeSSLContext` follow the `X509Source`: on every update they build a complete new context (key,

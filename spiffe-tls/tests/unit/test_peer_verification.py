@@ -840,32 +840,3 @@ def test_cross_signed_intermediate_fails_closed_through_adapter(
         assert not role(scripted.source, ACCEPTED_PEERS["own-domain-via-intermediate"])
     finally:
         scripted.source.close()
-
-
-# Characterization: session handling is not part of peer verification and is unchanged.
-
-
-@pytest.mark.parametrize(
-    "version", [SSL.TLS1_2_VERSION, SSL.TLS1_3_VERSION], ids=["tls1.2", "tls1.3"]
-)
-def test_listen_aborts_handshake_when_client_offers_a_session(
-    source: X509Source, version: int
-) -> None:
-    server = listen("127.0.0.1:0", source)
-    client_context = peer_context(SSL.TLS_CLIENT_METHOD, ACCEPTED_PEERS["own-domain"])
-    client_context.set_max_proto_version(version)
-    try:
-        first, session = connect_to_server(
-            lambda: server.accept()[0], server.getsockname()[:2], client_context
-        )
-        assert first.accepted, first.error
-        assert session is not None
-
-        second, _ = connect_to_server(
-            lambda: server.accept()[0], server.getsockname()[:2], client_context, session
-        )
-
-        assert not second.accepted
-        assert "session id context uninitialized" in second.error
-    finally:
-        server.close()
