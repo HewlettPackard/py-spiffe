@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Deprecated
+- **Workload API:** Calling `JwtSource.fetch_svid` or `fetch_svids` on a
+  closed `JwtSource` that uses a caller-supplied `WorkloadApiClient` is
+  deprecated and emits a `FutureWarning`. These calls still reach the
+  Workload API; in the next breaking release they will raise, as they
+  already do when the source owns its client. A source also closes
+  itself after an unretryable Workload API error.
+  Migration: fetch while the source is open, or call
+  `WorkloadApiClient.fetch_jwt_svid` or `fetch_jwt_svids` directly.
+
 ## [0.4.2] - 2026-12-16
 
 ### Fixed

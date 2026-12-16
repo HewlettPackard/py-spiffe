@@ -16,6 +16,7 @@ under the License.
 
 import logging
 import threading
+import warnings
 from typing import Optional, Set, Callable, List, FrozenSet
 
 from spiffe.spiffe_id.spiffe_id import SpiffeId
@@ -53,8 +54,8 @@ class JwtSource:
            It blocks until the initial update has been received from the Workload API or until timeout_in_seconds is reached.
            If the constructor raises, including on KeyboardInterrupt or SystemExit while it waits, it closes the
            source first; a client that was passed in stays open.
-           In case the underlying Workload API connection returns an unretryable error, the source will be closed and
-           no methods on the source will be available.
+           If the Workload API returns an unretryable error, the source closes itself, with the same effect as
+           close().
 
         Args:
             workload_api_client: A WorkloadApiClient object that will be used to fetch the JWT materials from the Workload API.
@@ -135,7 +136,15 @@ class JwtSource:
         subject: Optional[SpiffeId] = None,
         timeout: Optional[float] = None,
     ) -> JwtSvid:
-        """Fetches an JWT-SVID from the source.
+        """Fetches a JWT-SVID from the source.
+
+        Each call fetches a new JWT-SVID from the Workload API through the source's client.
+
+        On a closed source, including one that closed itself after an unretryable Workload API
+        error, the behavior depends on who owns the client. If the source created its client, the
+        client is closed and this raises FetchJwtSvidError. If the caller supplied the client, the
+        call still goes through it and emits a FutureWarning: this is deprecated, and in the next
+        breaking release it will raise as well.
 
         Args:
             audience: List of audiences for the JWT SVID.
@@ -148,6 +157,7 @@ class JwtSource:
         """
         if not audience:
             raise ArgumentError('Audience cannot be empty')
+        self._warn_if_closed_with_supplied_client('fetch_svid')
 
         jwt_svid = self._workload_api_client.fetch_jwt_svid(audience, subject, timeout=timeout)
         return jwt_svid
@@ -160,6 +170,14 @@ class JwtSource:
     ) -> List[JwtSvid]:
         """Fetches all JWT-SVIDs from the source.
 
+        Each call fetches new JWT-SVIDs from the Workload API through the source's client.
+
+        On a closed source, including one that closed itself after an unretryable Workload API
+        error, the behavior depends on who owns the client. If the source created its client, the
+        client is closed and this raises FetchJwtSvidError. If the caller supplied the client, the
+        call still goes through it and emits a FutureWarning: this is deprecated, and in the next
+        breaking release it will raise as well.
+
         Args:
             audiences: List of audiences for the JWT SVID.
             subject: SPIFFE ID subject for the JWT.
@@ -171,11 +189,30 @@ class JwtSource:
         """
         if not audiences:
             raise ArgumentError('Audience cannot be empty')
+        self._warn_if_closed_with_supplied_client('fetch_svids')
 
         jwt_svid = self._workload_api_client.fetch_jwt_svids(
             audiences, subject, timeout=timeout
         )
         return jwt_svid
+
+    def _warn_if_closed_with_supplied_client(self, method: str) -> None:
+        # Read the state under the lock, but warn and call the client outside it: a warning filter
+        # or handler runs caller code, and the fetch may block on the Workload API.
+        with self._lock:
+            if not self._closed or self._owns_client:
+                return
+            error = self._error
+
+        state = f'source has error: {error}' if error is not None else 'source is closed'
+        warnings.warn(
+            f'Calling JwtSource.{method} on a closed JwtSource ({state}) is deprecated. '
+            'It still fetches through the caller-supplied WorkloadApiClient, but will raise in '
+            'the next breaking release, as it already does when the source owns its client. '
+            'Fetch while the source is open, or call the WorkloadApiClient directly.',
+            FutureWarning,
+            stacklevel=3,
+        )
 
     def get_bundle_for_trust_domain(self, trust_domain: TrustDomain) -> Optional[JwtBundle]:
         """Returns the JWT bundle for the given trust domain.
@@ -191,11 +228,14 @@ class JwtSource:
             return self._jwt_bundle_set.get_bundle_for_trust_domain(trust_domain)
 
     def close(self) -> None:
-        """Closes this JwtSource closing the underlying connection with the Workload API. Once the source is closed,
-        no methods can be called on it.
+        """Closes this JwtSource and its stream, and its client if the source created it.
 
-        IMPORTANT: client code must call this method when the JwtSource is not needed anymore as the connection with Workload API will
-        only be closed when this method is invoked.
+        A client passed to the constructor stays open, and the caller is responsible for closing it.
+        After close, bundles and get_bundle_for_trust_domain raise JwtSourceError. What fetch_svid and
+        fetch_svids do depends on who owns the client; see their docstrings.
+
+        IMPORTANT: client code must call this method when the JwtSource is not needed anymore, as the
+        source keeps its Workload API stream open until then.
         """
         _logger.info("Closing JWT Source")
         self._release()
@@ -255,7 +295,10 @@ class JwtSource:
                 )
 
     def is_closed(self) -> bool:
-        """Checks if the source has been closed, disallowing further operations."""
+        """Returns whether the source is closed, by close() or after an unretryable Workload API error.
+
+        See close() for how a closed source behaves.
+        """
         with self._lock:
             return self._closed
 

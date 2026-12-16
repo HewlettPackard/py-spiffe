@@ -18,9 +18,11 @@ from collections.abc import Callable, Iterator
 
 import threading
 import time
+import warnings
 from typing import cast
 from unittest.mock import Mock, patch
 
+import grpc
 import pytest
 from pytest_mock import MockerFixture
 
@@ -30,6 +32,7 @@ from spiffe.workloadapi.jwt_source import JwtSource
 from spiffe.workloadapi.workload_api_client import WorkloadApiClient
 from spiffe.spiffe_id.spiffe_id import TrustDomain
 from spiffe.spiffe_id.spiffe_id import SpiffeId
+from spiffe.svid.jwt_svid import JwtSvid
 from spiffe.workloadapi.errors import JwtSourceError, FetchJwtSvidError, WorkloadApiError
 from spiffe.errors import ArgumentError
 from testutils.jwt import (
@@ -38,7 +41,7 @@ from testutils.jwt import (
     JWKS_2_EC_1_RSA_KEYS,
     TEST_AUDIENCE,
 )
-from testutils.utils import unary_rpc
+from testutils.utils import FakeCall, unary_rpc
 
 SPIFFE_ID = SpiffeId('spiffe://domain.test/my_service')
 
@@ -396,3 +399,234 @@ def test_jwt_source_unsubscribe_missing_callback(
     # Unsubscribe a callback that was never subscribed - should not raise
     callback = mocker.MagicMock()
     jwt_source.unsubscribe_for_updates(callback)  # Should not raise ValueError
+
+
+# Fetching from a closed JwtSource: a source that owns its client raises, because the client is
+# closed with the source. A source with a caller-supplied client still fetches through it, but
+# warns that this will raise in the next breaking release.
+
+_FETCH_METHODS = ['fetch_svid', 'fetch_svids']
+_CLOSED_FETCH_WARNING = 'closed JwtSource'
+
+
+def _fetch(jwt_source: JwtSource, method: str, audience: set[str]) -> object:
+    if method == 'fetch_svid':
+        return jwt_source.fetch_svid(audience)
+    return jwt_source.fetch_svids(audience)
+
+
+def _fetch_jwt_svid_calls(client: WorkloadApiClient) -> int:
+    fetch_jwt_svid_stub = cast(Mock, client._spiffe_workload_api_stub.FetchJWTSVID)
+    return cast(int, fetch_jwt_svid_stub.future.call_count)
+
+
+def _assert_fetched(result: object, method: str) -> None:
+    svids = [result] if method == 'fetch_svid' else cast(list[object], result)
+    assert len(svids) == 1
+    svid = svids[0]
+    assert isinstance(svid, JwtSvid)
+    assert svid.spiffe_id == SPIFFE_ID
+
+
+def _mock_jwt_bundles_then_terminal_error(
+    mocker: MockerFixture, client: WorkloadApiClient
+) -> threading.Event:
+    """The bundle stream sends one update, then ends with INVALID_ARGUMENT once the returned
+    event is set, so the source closes itself after construction."""
+    grpc_error = FakeCall()
+    grpc_error._code = grpc.StatusCode.INVALID_ARGUMENT
+    jwt_bundles = {'domain.test': JWKS_1_EC_KEY}
+    fail = threading.Event()
+
+    def response_generator() -> Iterator[workload_pb2.JWTBundlesResponse]:
+        yield workload_pb2.JWTBundlesResponse(bundles=jwt_bundles)
+        fail.wait(5)
+        raise grpc_error
+
+    client._spiffe_workload_api_stub.FetchJWTBundles = mocker.Mock(
+        side_effect=lambda *args, **kwargs: response_generator()
+    )
+    return fail
+
+
+def _end_stream_and_wait_until_closed(jwt_source: JwtSource, fail: threading.Event) -> None:
+    fail.set()
+    deadline = time.monotonic() + 5
+    while not jwt_source.is_closed():
+        assert time.monotonic() < deadline, 'JwtSource did not close after the terminal error'
+        time.sleep(0.01)
+
+
+def _signal_when_client_closed(
+    mocker: MockerFixture, client: WorkloadApiClient
+) -> threading.Event:
+    """Returns an event set once client.close() has returned. JwtSource marks itself closed
+    before it closes an owned client, so is_closed() alone doesn't mean the client is closed."""
+    closed = threading.Event()
+    close = client.close
+
+    def close_then_signal() -> None:
+        close()
+        closed.set()
+
+    mocker.patch.object(client, 'close', side_effect=close_then_signal)
+    return closed
+
+
+@pytest.mark.parametrize('method', _FETCH_METHODS)
+def test_fetch_from_closed_source_with_supplied_client_warns_and_fetches(
+    mocker: MockerFixture, client: WorkloadApiClient, method: str
+) -> None:
+    mock_client_get_jwt_svid(mocker, client)
+    mock_client_fetch_jwt_bundles(mocker, client)
+    jwt_source = JwtSource(client)
+    jwt_source.close()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        result = _fetch(jwt_source, method, TEST_AUDIENCE)
+
+    assert [w.category for w in caught] == [FutureWarning]
+    assert _CLOSED_FETCH_WARNING in str(caught[0].message)
+    assert f'JwtSource.{method}' in str(caught[0].message)
+    assert caught[0].filename == __file__
+    _assert_fetched(result, method)
+    assert _fetch_jwt_svid_calls(client) == 1
+
+
+@pytest.mark.parametrize('method', _FETCH_METHODS)
+def test_fetch_after_terminal_error_with_supplied_client_warns_and_fetches(
+    mocker: MockerFixture, client: WorkloadApiClient, method: str
+) -> None:
+    mock_client_get_jwt_svid(mocker, client)
+    fail = _mock_jwt_bundles_then_terminal_error(mocker, client)
+    jwt_source = JwtSource(client)
+    _end_stream_and_wait_until_closed(jwt_source, fail)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        result = _fetch(jwt_source, method, TEST_AUDIENCE)
+
+    assert [w.category for w in caught] == [FutureWarning]
+    assert _CLOSED_FETCH_WARNING in str(caught[0].message)
+    assert 'StatusCode.INVALID_ARGUMENT' in str(caught[0].message)
+    assert caught[0].filename == __file__
+    _assert_fetched(result, method)
+    assert _fetch_jwt_svid_calls(client) == 1
+
+
+@pytest.mark.parametrize('method', _FETCH_METHODS)
+def test_fetch_from_closed_source_with_supplied_client_warns_on_every_call(
+    mocker: MockerFixture, client: WorkloadApiClient, method: str
+) -> None:
+    mock_client_get_jwt_svid(mocker, client)
+    mock_client_fetch_jwt_bundles(mocker, client)
+    jwt_source = JwtSource(client)
+    jwt_source.close()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        _fetch(jwt_source, method, TEST_AUDIENCE)
+        _fetch(jwt_source, method, TEST_AUDIENCE)
+
+    assert [w.category for w in caught] == [FutureWarning, FutureWarning]
+    assert _fetch_jwt_svid_calls(client) == 2
+
+
+@pytest.mark.parametrize('method', _FETCH_METHODS)
+def test_supplied_client_stays_usable_after_fetch_from_closed_source(
+    mocker: MockerFixture, client: WorkloadApiClient, method: str
+) -> None:
+    mock_client_get_jwt_svid(mocker, client)
+    mock_client_fetch_jwt_bundles(mocker, client)
+    jwt_source = JwtSource(client)
+    jwt_source.close()
+    with pytest.warns(FutureWarning, match=_CLOSED_FETCH_WARNING):
+        _fetch(jwt_source, method, TEST_AUDIENCE)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        jwt_svid = client.fetch_jwt_svid(TEST_AUDIENCE)
+
+    assert caught == []
+    assert jwt_svid.spiffe_id == SPIFFE_ID
+    assert _fetch_jwt_svid_calls(client) == 2
+
+
+@pytest.mark.parametrize('method', _FETCH_METHODS)
+@pytest.mark.parametrize('terminal_error', [False, True])
+def test_fetch_from_closed_source_with_owned_client_raises_without_warning(
+    mocker: MockerFixture, client: WorkloadApiClient, method: str, terminal_error: bool
+) -> None:
+    mock_client_get_jwt_svid(mocker, client)
+    fail = threading.Event()
+    if terminal_error:
+        fail = _mock_jwt_bundles_then_terminal_error(mocker, client)
+    else:
+        mock_client_fetch_jwt_bundles(mocker, client)
+    with patch('spiffe.workloadapi.jwt_source.WorkloadApiClient', return_value=client):
+        jwt_source = JwtSource()
+    if terminal_error:
+        client_closed = _signal_when_client_closed(mocker, client)
+        _end_stream_and_wait_until_closed(jwt_source, fail)
+        assert client_closed.wait(5), (
+            'JwtSource did not close its client after the terminal error'
+        )
+    else:
+        jwt_source.close()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        with pytest.raises(FetchJwtSvidError):
+            _fetch(jwt_source, method, TEST_AUDIENCE)
+
+    assert caught == []
+    assert _fetch_jwt_svid_calls(client) == 0
+
+
+@pytest.mark.parametrize('method', _FETCH_METHODS)
+@pytest.mark.parametrize('owns_client', [False, True])
+def test_fetch_from_open_source_does_not_warn(
+    mocker: MockerFixture, client: WorkloadApiClient, method: str, owns_client: bool
+) -> None:
+    mock_client_get_jwt_svid(mocker, client)
+    mock_client_fetch_jwt_bundles(mocker, client)
+    if owns_client:
+        with patch('spiffe.workloadapi.jwt_source.WorkloadApiClient', return_value=client):
+            jwt_source = JwtSource()
+    else:
+        jwt_source = JwtSource(client)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        result = _fetch(jwt_source, method, TEST_AUDIENCE)
+
+    assert caught == []
+    _assert_fetched(result, method)
+    jwt_source.close()
+
+
+@pytest.mark.parametrize('method', _FETCH_METHODS)
+@pytest.mark.parametrize('terminal_error', [False, True])
+def test_fetch_from_closed_source_with_empty_audience_raises_argument_error_first(
+    mocker: MockerFixture, client: WorkloadApiClient, method: str, terminal_error: bool
+) -> None:
+    mock_client_get_jwt_svid(mocker, client)
+    fail = threading.Event()
+    if terminal_error:
+        fail = _mock_jwt_bundles_then_terminal_error(mocker, client)
+    else:
+        mock_client_fetch_jwt_bundles(mocker, client)
+    jwt_source = JwtSource(client)
+    if terminal_error:
+        _end_stream_and_wait_until_closed(jwt_source, fail)
+    else:
+        jwt_source.close()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        with pytest.raises(ArgumentError, match='Audience cannot be empty'):
+            _fetch(jwt_source, method, set())
+
+    assert caught == []
+    assert _fetch_jwt_svid_calls(client) == 0
