@@ -16,6 +16,7 @@ under the License.
 
 import logging
 import warnings
+import weakref
 from typing import Callable, Optional
 
 from OpenSSL import SSL, crypto
@@ -52,6 +53,8 @@ def create_ssl_context(
 
     Deprecated: calling this function emits a FutureWarning, and it will be removed in a
     future release. The returned context is updated in place when the source changes.
+    The subscription keeps only a weak reference to the context. Once the context is garbage
+    collected, the next source update removes the subscription.
     pyOpenSSL 26.2 and later refuse to change a context once a connection has been created
     from it. From then on the source still takes each update, but installing the new SVID
     into this context fails and the source logs the error. The context keeps presenting its
@@ -99,8 +102,17 @@ def create_ssl_context(
 
     ssl_context = build_context(method, x509_source, authorize_fn, verify_mode)
 
+    context_ref = weakref.ref(ssl_context)
+
+    def on_update() -> None:
+        context = context_ref()
+        if context is None:
+            x509_source.unsubscribe_for_updates(on_update)
+            return
+        _on_source_update(context, x509_source)
+
     try:
-        x509_source.subscribe_for_updates(lambda: _on_source_update(ssl_context, x509_source))
+        x509_source.subscribe_for_updates(on_update)
     except Exception as err:
         raise SslContextError("Unexpected error during SSL context setup", err) from err
 
