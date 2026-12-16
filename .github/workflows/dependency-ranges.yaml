@@ -1,0 +1,77 @@
+name: Dependency ranges
+
+# Tests spiffe and spiffe-tls at both ends of their declared dependency ranges.
+# The Build workflow only tests the versions pinned in uv.lock.
+# Not a required check; it doesn't run on pull requests.
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.resolution }} (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: [ "3.10", "3.13" ]
+        # highest: the newest versions the declared ranges allow.
+        # lowest-direct: the lowest versions of the dependencies declared in a
+        # pyproject.toml that the rest of the resolution allows. That can be
+        # above the declared floor: pyjwt>=2 resolves to 2.2.0, because 2.0.x
+        # and 2.1.0 require cryptography<4. Transitive dependencies resolve to
+        # their highest versions.
+        resolution: [ "highest", "lowest-direct" ]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+      # uv records a non-default resolution mode in the lock and re-resolves when
+      # a later command uses another one, so set it for every uv call in the job.
+      UV_RESOLUTION: ${{ matrix.resolution }}
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      # Re-resolves the whole workspace within the declared ranges, ignoring the
+      # pins in uv.lock. The change stays in this job's checkout.
+      - name: Resolve dependencies (${{ matrix.resolution }})
+        run: |
+          uv lock --upgrade
+          # Later uv calls use this lock as is and never re-resolve.
+          echo "UV_FROZEN=1" >> "$GITHUB_ENV"
+
+      - name: Show resolved versions
+        run: |
+          uv run --all-packages python - <<'PY'
+          import platform
+          from importlib.metadata import version
+
+          print("python", platform.python_version())
+          for name in (
+              "pyOpenSSL", "cryptography", "grpcio", "protobuf", "idna",
+              "pyjwt", "pyasn1", "pyasn1-modules", "pem",
+          ):
+              print(name, version(name))
+          PY
+
+      - name: Run spiffe unit tests
+        id: spiffe
+        run: ./dev test spiffe
+
+      # Runs after a failure of the spiffe tests so one failure can't hide the
+      # other, but not after a failure of the steps before them.
+      - name: Run spiffe-tls unit tests
+        if: success() || (failure() && steps.spiffe.outcome == 'failure')
+        run: ./dev test spiffe-tls
