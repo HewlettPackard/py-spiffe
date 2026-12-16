@@ -19,7 +19,7 @@ from typing import Dict
 from pytest_mock import MockerFixture
 from cryptography.hazmat.primitives.asymmetric import rsa, ec
 from cryptography.hazmat.backends import default_backend
-from jwt.exceptions import InvalidKeyError
+from jwt.exceptions import InvalidKeyError, PyJWKSetError
 from spiffe.bundle.jwt_bundle.jwt_bundle import JwtBundle, _PUBLIC_KEY_TYPES
 from spiffe.bundle.jwt_bundle.errors import ParseJWTBundleError
 from spiffe.errors import ArgumentError
@@ -119,7 +119,7 @@ def test_parse_missing_bundle_bytes() -> None:
 
 @pytest.mark.parametrize(
     'test_bytes',
-    [b'1211', b'invalid bytes'],
+    [b'1211', b'invalid bytes', b'[]', b'null', b'"keys"'],
 )
 def test_parse_invalid_bytes(test_bytes: bytes) -> None:
     with pytest.raises(ParseJWTBundleError) as exception:
@@ -133,7 +133,7 @@ def test_parse_invalid_bytes(test_bytes: bytes) -> None:
 
 def test_parse_bundle_bytes_invalid_key(mocker: MockerFixture) -> None:
     mocker.patch(
-        'spiffe.bundle.jwt_bundle.jwt_bundle.PyJWKSet.from_json',
+        'spiffe.bundle.jwt_bundle.jwt_bundle.PyJWKSet.from_dict',
         side_effect=InvalidKeyError('Invalid Key'),
         autospec=True,
     )
@@ -168,3 +168,64 @@ def test_parse_jwks_with_null_keys_field() -> None:
 
     assert bundle
     assert len(bundle.jwt_authorities) == 0
+
+
+# RFC 7517 section 5: "keys" is a required member whose value is an array. Only an empty
+# array, and null for compatibility, give an empty bundle. On PyJWT 2.5.0 and later a
+# missing "keys" and the values {}, "", 0 and false used to give an empty bundle too.
+@pytest.mark.parametrize(
+    'test_bytes',
+    [
+        b'{}',
+        b'{"spiffe_refresh_hint": 10}',
+        b'{"keys": {}}',
+        b'{"keys": ""}',
+        b'{"keys": 0}',
+        b'{"keys": false}',
+        b'{"keys": "abc"}',
+        b'{"keys": 1}',
+        b'{"keys": true}',
+        b'{"keys": {"kty": "EC"}}',
+    ],
+)
+def test_parse_jwks_with_missing_or_non_array_keys(test_bytes: bytes) -> None:
+    with pytest.raises(ParseJWTBundleError) as exception:
+        JwtBundle.parse(trust_domain, test_bytes)
+
+    assert (
+        str(exception.value)
+        == 'Error parsing JWT bundle: "bundle_bytes" does not represent a valid jwks'
+    )
+
+
+def test_parse_jwks_with_empty_keys_array_and_other_members() -> None:
+    bundle = JwtBundle.parse(trust_domain, b'{"keys": [], "spiffe_refresh_hint": 10}')
+
+    assert bundle.trust_domain == trust_domain
+    assert bundle.jwt_authorities == {}
+
+
+def test_parse_jwks_with_only_unusable_keys() -> None:
+    jwks = b'{"keys": [{"kty": "XYZ", "kid": "kid1"}]}'
+
+    # The message comes from PyJWT and differs across versions.
+    with pytest.raises(ParseJWTBundleError):
+        JwtBundle.parse(trust_domain, jwks)
+
+
+def test_parse_does_not_treat_pyjwt_empty_set_error_as_empty_bundle(
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch(
+        'spiffe.bundle.jwt_bundle.jwt_bundle.PyJWKSet.from_dict',
+        side_effect=PyJWKSetError('The JWK Set did not contain any keys'),
+        autospec=True,
+    )
+
+    with pytest.raises(ParseJWTBundleError) as exception:
+        JwtBundle.parse(trust_domain, JWKS_1_EC_KEY)
+
+    assert (
+        str(exception.value)
+        == 'Error parsing JWT bundle: "bundle_bytes" does not represent a valid jwks'
+    )
