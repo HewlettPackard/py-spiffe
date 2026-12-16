@@ -76,15 +76,24 @@ def dial(
     ssl_context = build_context(SSL.TLS_CLIENT_METHOD, x509_source, authorize_fn, verify_mode)
 
     sock = socket.socket()
-    conn = SSL.Connection(ssl_context, sock)
-
     try:
-        conn.connect((host, int(port)))
-        conn.do_handshake()
-        return conn
-    except SSL.Error as ssl_error:
-        raise TLSConnectionError(
-            "TLS connection failed", address=address, reason=str(ssl_error)
-        ) from ssl_error
-    except socket.error as sock_error:
-        raise ConnectionError(f"Socket connection failed: {sock_error}") from sock_error
+        conn = SSL.Connection(ssl_context, sock)
+
+        try:
+            conn.connect((host, int(port)))
+            conn.do_handshake()
+            return conn
+        except SSL.Error as ssl_error:
+            raise TLSConnectionError(
+                "TLS connection failed", address=address, reason=str(ssl_error)
+            ) from ssl_error
+        except socket.error as sock_error:
+            raise ConnectionError(f"Socket connection failed: {sock_error}") from sock_error
+    except BaseException:
+        # The caller gets no connection to close, so the socket is closed here,
+        # without letting an error from close replace the original one.
+        try:
+            sock.close()
+        except OSError:
+            pass
+        raise
