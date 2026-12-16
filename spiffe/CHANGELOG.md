@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.2] - 2026-12-16
 
 ### Fixed
 - **Workload API:** Calling a closed `WorkloadApiClient` could crash
