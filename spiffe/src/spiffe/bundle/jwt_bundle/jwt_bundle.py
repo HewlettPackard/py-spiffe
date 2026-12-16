@@ -18,6 +18,7 @@ under the License.
 JwtBundle module manages JwtBundle objects.
 """
 
+import json
 import threading
 from json import JSONDecodeError
 from jwt.api_jwk import PyJWKSet
@@ -104,10 +105,12 @@ class JwtBundle(object):
 
         Returns:
             An instance of 'JWTBundle' with the JWT authorities associated to the given trust domain.
+            An empty or null "keys" member gives a bundle with no JWT authorities.
 
         Raises:
             ArgumentError: In case the trust_domain is empty or bundle_bytes is empty.
-            ParseJWTBundleError: In case the set of jwt_authorities cannot be parsed from the bundle_bytes.
+            ParseJWTBundleError: In case the set of jwt_authorities cannot be parsed from the bundle_bytes,
+                including when the "keys" member is missing or is neither an array nor null.
         """
 
         if not trust_domain:
@@ -117,7 +120,20 @@ class JwtBundle(object):
             raise ArgumentError('Bundle bytes cannot be empty')
 
         try:
-            jwks = PyJWKSet.from_json(bundle_bytes.decode('utf-8'))
+            jwks_dict = json.loads(bundle_bytes.decode('utf-8'))
+            if not isinstance(jwks_dict, dict) or 'keys' not in jwks_dict:
+                raise ParseJWTBundleError('"bundle_bytes" does not represent a valid jwks')
+
+            keys = jwks_dict['keys']
+            # RFC 7517 section 5: "keys" is an array of JWKs, and an empty array is valid.
+            # A null "keys" is not valid RFC 7517; it's accepted for compatibility with
+            # earlier releases. Both give a bundle with no JWT authorities.
+            if keys is None or (isinstance(keys, list) and not keys):
+                return JwtBundle(trust_domain, {})
+            if not isinstance(keys, list):
+                raise ParseJWTBundleError('"bundle_bytes" does not represent a valid jwks')
+
+            jwks = PyJWKSet.from_dict(jwks_dict)
 
             jwt_authorities = {}
             for jwk in jwks.keys:
@@ -131,14 +147,7 @@ class JwtBundle(object):
             return JwtBundle(trust_domain, jwt_authorities)
         except InvalidKeyError as err:
             raise ParseJWTBundleError(str(err)) from err
-        except PyJWKSetError as err:
-            if str(err) == "The JWK Set did not contain any keys":
-                return JwtBundle(trust_domain, {})
-            else:
-                raise ParseJWTBundleError(
-                    '"bundle_bytes" does not represent a valid jwks'
-                ) from err
-        except (JSONDecodeError, AttributeError) as err:
+        except (PyJWKSetError, JSONDecodeError, AttributeError) as err:
             raise ParseJWTBundleError(
                 '"bundle_bytes" does not represent a valid jwks'
             ) from err

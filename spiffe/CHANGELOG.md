@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Fixed
+- **JWT bundles:** `JwtBundle.parse` now accepts an empty `keys`
+  array or `null` with every supported PyJWT version. Previously,
+  PyJWT 2.2.0 through 2.4.0 caused `JwtSource` initialization to
+  fail or an existing source to close on these updates.
+
+  A missing `keys` member or a value of `{}`, `""`, `0` or `false`
+  now raises `ParseJWTBundleError` consistently. PyJWT 2.5.0 and
+  later previously treated these as empty bundles. Such malformed
+  updates close `JwtSource` for all trust domains.
+
 ### Deprecated
 - **Workload API:** Calling `JwtSource.fetch_svid` or `fetch_svids` on a
   closed `JwtSource` that uses a caller-supplied `WorkloadApiClient` is
