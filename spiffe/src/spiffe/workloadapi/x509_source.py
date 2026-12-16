@@ -47,6 +47,8 @@ class X509Source:
         """Creates a new X509Source.
 
            It blocks until the initial update has been received from the Workload API or until timeout_in_seconds is reached.
+           If the constructor raises, including on KeyboardInterrupt or SystemExit while it waits, it closes the
+           source first; a client that was passed in stays open.
 
            In case the underlying Workload API connection returns an unretryable error, the source will be closed and
            no methods on the source will be available.
@@ -97,23 +99,29 @@ class X509Source:
         self._client_cancel_handler: Optional[StreamCancelHandler] = None
         self._stream_cancelled = False
 
-        # Start the watcher in a separate thread
-        threading.Thread(target=self._start_watcher, daemon=True).start()
+        try:
+            # Start the watcher in a separate thread
+            threading.Thread(target=self._start_watcher, daemon=True).start()
 
-        # Wait for the first update or an error
-        initialized = self._initialization_event.wait(timeout=timeout_in_seconds)
+            # Wait for the first update or an error
+            initialized = self._initialization_event.wait(timeout=timeout_in_seconds)
 
-        if not initialized:
-            self.close()
-            raise X509SourceError(
-                "Failed to initialize X509Source: Timeout waiting for the first update."
-            )
+            if not initialized:
+                self.close()
+                raise X509SourceError(
+                    "Failed to initialize X509Source: Timeout waiting for the first update."
+                )
 
-        if self._error is not None:
-            self.close()
-            raise X509SourceError(
-                f"Failed to create X509Source: {self._error}"
-            ) from self._error
+            if self._error is not None:
+                self.close()
+                raise X509SourceError(
+                    f"Failed to create X509Source: {self._error}"
+                ) from self._error
+        except BaseException:
+            # The caller gets no source to close, so release what this one started even when
+            # KeyboardInterrupt or SystemExit stops the constructor.
+            self._release()
+            raise
 
     @property
     def svid(self) -> X509Svid:
@@ -190,6 +198,10 @@ class X509Source:
         in order to liberate the resources used by the underlying connection with the Workload API.
         """
         _logger.info("Closing X.509 Source")
+        self._release()
+
+    def _release(self) -> None:
+        """Closes the source, cancels its stream and closes the client if it owns it."""
         with self._lock:
             self._closed = True
 

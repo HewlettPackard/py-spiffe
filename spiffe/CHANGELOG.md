@@ -11,6 +11,10 @@
   report errors through their existing error-handling mechanisms.
 
   `spiffe-tls` users get this fix by upgrading `spiffe`.
+- **Workload API:** Interrupting `X509Source` or `JwtSource`
+  initialization with `KeyboardInterrupt` or `SystemExit` no longer
+  leaves a watcher running or a Workload API connection open.
+  Caller-supplied clients remain open.
 
 ## [0.4.1] - 2026-12-15
 
