@@ -41,9 +41,13 @@ _DELAYS = (0, 0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2)
 # Instead of a delay: SIGINT once the agent has the watcher's stream open.
 _ONCE_STREAM_OPEN = None
 
+# How many times a child sends SIGINT again, 1 s apart, before it gives up and exits with 1.
+_MAX_RESENDS = 5
+
 _SOURCES = ('X509Source', 'JwtSource')
 
 _CHILD = '''
+import faulthandler
 import json
 import os
 import signal
@@ -55,6 +59,7 @@ from spiffe import JwtSource, WorkloadApiClient, X509Source
 
 source = {'X509Source': X509Source, 'JwtSource': JwtSource}[SOURCE]
 raised = []
+resends = []
 
 
 def interrupt(signum, frame):
@@ -67,11 +72,24 @@ signal.signal(signal.SIGINT, interrupt)
 
 
 def interrupt_after(delay):
+    handled = len(raised)
     if delay is None:
         sys.stdin.readline()  # the parent's word that the agent has the stream open
     else:
         time.sleep(delay)
-    os.kill(os.getpid(), signal.SIGINT)
+    # CPython can leave a SIGINT unhandled while the main thread blocks in an untimed wait, so
+    # send it again, as another Ctrl-C would, until the handler has run.
+    for resent in range(MAX_RESENDS + 1):
+        os.kill(os.getpid(), signal.SIGINT)
+        deadline = time.monotonic() + 1
+        while len(raised) == handled and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if len(raised) > handled:
+            resends.append(resent)
+            return
+    print(f'SIGINT not handled after {MAX_RESENDS} resends', file=sys.stderr, flush=True)
+    faulthandler.dump_traceback()
+    os._exit(1)
 
 
 def threads():
@@ -119,6 +137,7 @@ for delay in DELAYS:
         'unchanged': caught is not None and caught is raised[-1],
         'threads': left_threads,
         'leaked_fds': leaked_fds,
+        'resends': resends[-1],
     }), flush=True)
     sys.stdin.readline()
 
@@ -231,7 +250,7 @@ def interrupt_constructions(
     """
     values = (
         f'SOCKET = {socket!r}\nSOURCE = {source!r}\nEXCEPTION = {exception!r}\n'
-        f'SUPPLIED = {supplied!r}\nDELAYS = {delays!r}\n'
+        f'SUPPLIED = {supplied!r}\nDELAYS = {delays!r}\nMAX_RESENDS = {_MAX_RESENDS!r}\n'
     )
     results: list[dict[str, Any]] = []
     final = ''
@@ -298,11 +317,12 @@ def _released(raised: str, delays: tuple[float, ...] = _DELAYS) -> list[dict[str
     ]
 
 
-def _outcomes(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    # Whether a timed signal lands before or after the stream opens is not certain, so the
-    # streams opened and cancelled are not asserted.
-    stream = {'streams_opened', 'streams_cancelled'}
-    return [{k: v for k, v in result.items() if k not in stream} for result in results]
+def _outcomes(results: list[dict[str, Any]], *, streams: bool = False) -> list[dict[str, Any]]:
+    # How many times the child sent SIGINT again varies from run to run. Whether a timed signal
+    # lands before or after the stream opens is not certain, so unless streams is set, the
+    # streams opened and cancelled are not asserted either.
+    ignored = {'resends'} if streams else {'resends', 'streams_opened', 'streams_cancelled'}
+    return [{k: v for k, v in result.items() if k not in ignored} for result in results]
 
 
 @pytest.mark.parametrize('source', _SOURCES)
@@ -354,7 +374,7 @@ def test_interrupt_once_the_stream_is_open_cancels_it(
         socket, agent, source, supplied=supplied, delays=delays
     )
 
-    assert results == [
+    assert _outcomes(results, streams=True) == [
         {
             'delay': None,
             'raised': 'KeyboardInterrupt()',
