@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Deprecated
+
+- `create_ssl_context()` now emits a `FutureWarning`. With pyOpenSSL 26.2 or later, a context that has created a connection keeps presenting its previous SVID after rotation. Migrate to `listen()`, `dial()` or `SpiffeSSLContext`. Users of `listen()` or `SpiffeSSLContext` on `spiffe-tls` 0.3.2 through 0.4.1 should upgrade to 0.5.x. See [Credential Rotation](README.md#credential-rotation).
+
 ## [0.5.0] - 2026-12-11
 
 ### Security

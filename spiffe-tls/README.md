@@ -136,12 +136,21 @@ The context of the listener returned by `listen` is therefore a snapshot of one 
 next generation. A `SpiffeSSLContext` applies the settings made through its own properties and methods (verify mode
 and flags, ciphers, ALPN protocols, options and TLS versions) to every new context.
 
-`create_ssl_context` is deprecated. It returns one context that is updated in place when the source changes. Its chain
-accumulates intermediates across updates, a replaced SVID of another key type can stay presentable, and an update can overlap with
-threads that create connections from it. To migrate, use `listen` for a server, `dial` for a client connection, and
-`SpiffeSSLContext` for a context that you pass to an HTTP library. `SpiffeSSLContext` takes no `authorize_fn` and
-accepts any peer with a valid X509-SVID. A client that requires a particular SPIFFE ID should use `dial` with
-`authorize_fn`.
+`create_ssl_context` is deprecated: it emits a `FutureWarning` and will be removed in a future release. It returns one
+context that is updated in place when the source changes, and pyOpenSSL 26.2 and later refuse to change a context once
+a connection has been created from it. With those versions, the `X509Source` still takes each update and returns the
+new SVID, but the context stops installing rotated SVIDs after its first connection and keeps presenting its previous
+SVID. For each update, the `X509Source` logs `An error occurred while notifying a subscriber: Context has already been
+used to create a Connection, it cannot be mutated again` at ERROR. Peers keep receiving the previous SVID, and
+handshakes fail once it expires. Authorities added to the bundles are still added to the context's trust store.
+With earlier pyOpenSSL versions updates apply, but the chain accumulates intermediates across updates, a replaced SVID
+of another key type can stay presentable, and an update can overlap with threads that create connections from it.
+
+To migrate, use `listen` for a server, `dial` for a client connection, and `SpiffeSSLContext` for a context that you
+pass to an HTTP library. `SpiffeSSLContext` takes no `authorize_fn` and accepts any peer with a valid X509-SVID. A
+client that requires a particular SPIFFE ID should use `dial` with `authorize_fn`. In `spiffe-tls` 0.3.2 to 0.4.1,
+`listen` and `SpiffeSSLContext` also update their context in place and stop rotating the same way with pyOpenSSL 26.2
+or later: upgrade to 0.5.x.
 
 ### Authorization Functions
 

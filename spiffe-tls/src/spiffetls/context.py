@@ -50,12 +50,18 @@ def create_ssl_context(
     applies with or without authorize_fn, which runs only for peers that passed.
     Replacing the verify callback on the returned context removes these checks.
 
-    Deprecated: calling this function emits a DeprecationWarning. The returned context is
-    updated in place when the source changes. Even without concurrent use, its certificate
-    chain grows with each update and the SVID it replaced can stay presentable to peers that
-    only support another key type. An update can also overlap with threads that create
-    connections from it. Use listen() or SpiffeSSLContext, which build a new context for every
-    source update, or dial(), which builds one context per call.
+    Deprecated: calling this function emits a FutureWarning, and it will be removed in a
+    future release. The returned context is updated in place when the source changes.
+    pyOpenSSL 26.2 and later refuse to change a context once a connection has been created
+    from it. From then on the source still takes each update, but installing the new SVID
+    into this context fails and the source logs the error. The context keeps presenting its
+    previous SVID: peers receive it until it expires, and handshakes fail after that.
+    Authorities added to the source's bundles are still added to the context's trust store.
+    With earlier pyOpenSSL versions updates apply, but the certificate chain grows with each
+    update, the SVID it replaced can stay presentable to peers that only support another key
+    type, and an update can overlap with threads that create connections from it. Use
+    listen() or SpiffeSSLContext, which build a new context for every source update, or
+    dial(), which builds one context per call.
 
     Args:
         method: SSL method to use (e.g., SSL.TLS_SERVER_METHOD).
@@ -74,10 +80,12 @@ def create_ssl_context(
         SslContextError: If SSL context configuration fails.
     """
     warnings.warn(
-        'create_ssl_context is deprecated: it returns a context that is updated in place '
-        'when the source changes. Use listen() or SpiffeSSLContext, which build a new '
-        'context for every update, or dial(), which builds one context per call.',
-        DeprecationWarning,
+        'create_ssl_context is deprecated and will be removed in a future release. '
+        'With pyOpenSSL 26.2 or later, once a connection has been created from its '
+        'context, the context keeps presenting its previous SVID after the source '
+        'rotates it. Use listen() or SpiffeSSLContext, which build a new context for '
+        'every update, or dial(), which builds one context per call.',
+        FutureWarning,
         stacklevel=2,
     )
 

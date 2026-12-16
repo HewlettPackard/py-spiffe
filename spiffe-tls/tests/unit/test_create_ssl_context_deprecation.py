@@ -14,14 +14,21 @@ License for the specific language governing permissions and limitations
 under the License.
 """
 
-# create_ssl_context returns a context that is updated in place. It warns, and the
+# create_ssl_context returns a context that is updated in place, which pyOpenSSL 26.2
+# and later refuse once a connection has been created from it. It warns, and the
 # supported entry points do not.
 
 from __future__ import annotations
 
+import logging
 import socket
+import subprocess
+import sys
+import textwrap
 import warnings
-from typing import Callable, Iterator, List
+from importlib.metadata import version
+from pathlib import Path
+from typing import Callable, Iterator, List, Tuple
 
 import pytest
 from OpenSSL import SSL
@@ -54,16 +61,23 @@ def source() -> Iterator[X509Source]:
     scripted.source.close()
 
 
-def _warnings_naming_the_function(use: Callable[[], None]) -> List[warnings.WarningMessage]:
+def _pyopenssl_version() -> Tuple[int, int]:
+    major, minor = version("pyOpenSSL").split(".")[:2]
+    return int(major), int(minor)
+
+
+# pyOpenSSL 26.2 made changing a context that a connection was created from raise
+# ValueError. Earlier 26.x releases only emit a DeprecationWarning.
+CONTEXT_FROZEN_AFTER_USE = _pyopenssl_version() >= (26, 2)
+
+
+def _warnings_naming_the_function(
+    use: Callable[[], None],
+) -> List[warnings.WarningMessage]:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         use()
-    return [
-        w
-        for w in caught
-        if issubclass(w.category, DeprecationWarning)
-        and "create_ssl_context" in str(w.message)
-    ]
+    return [w for w in caught if "create_ssl_context" in str(w.message)]
 
 
 @pytest.mark.parametrize("method", [SSL.TLS_SERVER_METHOD, SSL.TLS_CLIENT_METHOD])
@@ -73,16 +87,56 @@ def test_create_ssl_context_warns_once_at_the_caller(source: X509Source, method:
 
     caught = _warnings_naming_the_function(use)
 
-    assert len(caught) == 1
+    # A FutureWarning, because the default filters show it to end users.
+    assert [w.category for w in caught] == [FutureWarning]
     assert caught[0].filename == __file__
     message = str(caught[0].message)
+    # It states the limitation and what to do instead. The source itself still
+    # updates; only this context keeps its previous SVID.
+    assert "pyOpenSSL 26.2 or later" in message
+    assert "keeps presenting its previous SVID" in message
     # The replacements differ: two follow the source, dial builds one context per call.
     assert "listen()" in message and "SpiffeSSLContext" in message
     assert "dial(), which builds one context per call" in message
 
 
+LEGACY_CALLER = textwrap.dedent(
+    """
+    from OpenSSL import SSL
+
+    from spiffetls import create_ssl_context
+
+
+    def use():
+        try:
+            create_ssl_context(SSL.TLS_CLIENT_METHOD, None)
+        except Exception:
+            # The warning is issued before the arguments are used.
+            pass
+    """
+)
+
+
+def test_create_ssl_context_warning_is_shown_under_the_default_filters(
+    tmp_path: Path,
+) -> None:
+    helper_dir = tmp_path / "app"
+    helper_dir.mkdir()
+    (helper_dir / "legacy_caller.py").write_text(LEGACY_CALLER)
+    script = f"import sys; sys.path.insert(0, {str(helper_dir)!r}); import legacy_caller; legacy_caller.use()"
+
+    # -I ignores the environment, so no PYTHONWARNINGS filter applies.
+    completed = subprocess.run(
+        [sys.executable, "-I", "-c", script], capture_output=True, text=True, check=True
+    )
+
+    assert "legacy_caller.py" in completed.stderr
+    assert "FutureWarning: create_ssl_context is deprecated" in completed.stderr
+
+
 # The deprecated factory keeps its promises while it is exported: peer verification,
-# the presented credentials and following the source (in place).
+# the presented credentials and following the source (in place), as far as the
+# installed pyOpenSSL allows.
 
 CA_B = authority("CA b.test", "spiffe://b.test")
 INTERMEDIATE = authority("CA a.test intermediate", "spiffe://a.test", parent=CA)
@@ -90,7 +144,7 @@ INTERMEDIATE = authority("CA a.test intermediate", "spiffe://a.test", parent=CA)
 
 def _deprecated_context(source: X509Source, verify_mode: int) -> SSL.Context:
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
+        warnings.filterwarnings("ignore", "create_ssl_context", FutureWarning)
         return create_ssl_context(SSL.TLS_SERVER_METHOD, source, None, verify_mode)
 
 
@@ -152,10 +206,15 @@ def test_deprecated_factory_rejects_a_peer_of_the_wrong_trust_scope(
     assert "certificate verify failed" in result.error, result.error
 
 
-def test_deprecated_factory_presents_the_replacement_svid_after_an_update(
-    federated_source: ScriptedSource,
-) -> None:
-    context = _deprecated_context(federated_source.source, SSL.VERIFY_PEER)
+def _presented_before_and_after_an_update(
+    scripted: ScriptedSource, replacement: Leaf
+) -> Tuple[bytes, bytes, bytes]:
+    """The leaf a server context presents before and after an update, and the leaf
+    the source holds after it.
+
+    The first handshake creates a connection from the context before the update.
+    """
+    context = _deprecated_context(scripted.source, SSL.VERIFY_PEER)
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(4)
@@ -169,18 +228,83 @@ def test_deprecated_factory_presents_the_replacement_svid_after_an_update(
 
     loop = AcceptLoop(accept)
     address = listener.getsockname()[:2]
-    replacement = leaf(INTERMEDIATE, [OWN_ID])
     try:
         before = fetch_presented_chain(address)[0]
-
-        federated_source.update(x509_response(replacement, OWN_ID, [CA]))
+        scripted.update(x509_response(replacement, OWN_ID, [CA]))
         after = fetch_presented_chain(address)[0]
+        held = scripted.source.get_x509_context().default_svid.leaf
     finally:
         listener.close()
         loop.stop()
+    return before, after, held.public_bytes(serialization.Encoding.DER)
+
+
+@pytest.mark.skipif(
+    CONTEXT_FROZEN_AFTER_USE, reason="pyOpenSSL 26.2+ refuses to change a used context"
+)
+def test_deprecated_factory_presents_the_replacement_svid_after_an_update(
+    federated_source: ScriptedSource,
+) -> None:
+    replacement = leaf(INTERMEDIATE, [OWN_ID])
+
+    before, after, held = _presented_before_and_after_an_update(federated_source, replacement)
 
     assert before != after
-    assert after == replacement.cert.public_bytes(serialization.Encoding.DER)
+    assert after == held == replacement.cert.public_bytes(serialization.Encoding.DER)
+
+
+# Pins the limitation that the warning and the documentation describe, so a run
+# against pyOpenSSL 26.2 or later does not report it as a new regression.
+@pytest.mark.skipif(
+    not CONTEXT_FROZEN_AFTER_USE, reason="pyOpenSSL < 26.2 still changes a used context"
+)
+def test_deprecated_factory_keeps_its_first_svid_once_used_with_pyopenssl_26_2(
+    federated_source: ScriptedSource, caplog: pytest.LogCaptureFixture
+) -> None:
+    replacement = leaf(INTERMEDIATE, [OWN_ID])
+
+    with caplog.at_level(logging.ERROR, logger="spiffe.workloadapi.x509_source"):
+        before, after, held = _presented_before_and_after_an_update(
+            federated_source, replacement
+        )
+
+    # The source holds the replacement, while the context keeps presenting the
+    # previous SVID.
+    assert held == replacement.cert.public_bytes(serialization.Encoding.DER)
+    assert after == before
+    assert after != held
+    # The failure only reaches the source's log, once per update.
+    failures = [
+        r
+        for r in caplog.records
+        if r.name == "spiffe.workloadapi.x509_source" and r.levelno == logging.ERROR
+    ]
+    assert len(failures) == 1
+    assert failures[0].exc_info is not None
+    assert isinstance(failures[0].exc_info[1], ValueError)
+
+
+CA_2 = authority("CA 2 a.test", "spiffe://a.test")
+
+
+def test_deprecated_factory_trusts_an_added_authority_after_its_first_connection() -> None:
+    # Holds with every pyOpenSSL 26.x: authorities are added to the context's store,
+    # which pyOpenSSL lets change after use, before the SVID is replaced.
+    scripted = ScriptedSource(x509_response(leaf(CA, [OWN_ID]), OWN_ID, [CA]))
+    try:
+        context = _deprecated_context(
+            scripted.source, SSL.VERIFY_PEER | SSL.VERIFY_FAIL_IF_NO_PEER_CERT
+        )
+        peer_of_ca_2 = leaf(CA_2, ["spiffe://a.test/peer"])
+
+        before = _server_verdict(context, peer_of_ca_2)
+        scripted.update(x509_response(leaf(CA_2, [OWN_ID]), OWN_ID, [CA, CA_2]))
+        after = _server_verdict(context, peer_of_ca_2)
+    finally:
+        scripted.source.close()
+
+    assert not before.accepted
+    assert after.accepted, after.error
 
 
 def test_supported_entry_points_do_not_warn(source: X509Source) -> None:
