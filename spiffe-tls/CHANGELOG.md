@@ -9,6 +9,7 @@
 ### Fixed
 
 - `create_ssl_context()` no longer keeps every context it returned alive until the `X509Source` closes. A context that is no longer referenced can be garbage collected, and its subscription is removed on the next source update.
+- `dial()` no longer leaves its socket open until garbage collection when the connection or handshake fails, `authorize_fn` rejects the server, or the call is interrupted. It closes the socket and raises the same exception as before.
 
 ## [0.5.0] - 2026-12-11
 
