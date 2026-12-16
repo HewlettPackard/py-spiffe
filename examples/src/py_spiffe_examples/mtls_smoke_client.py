@@ -163,7 +163,7 @@ def main() -> None:
         print(f"[client] target={target}")
 
         while not stop_requested:
-            leaf = x509_source.svid.cert_chain[0]
+            leaf = x509_source.get_x509_context().default_svid.cert_chain[0]
             serial = hex(leaf.serial_number)
 
             conn: SSL.Connection | None = None

@@ -95,23 +95,22 @@ def main() -> None:
         x509_source = X509Source(timeout_in_seconds=args.source_timeout)
         ssl_context = SpiffeSSLContext(x509_source)
         assert isinstance(ssl_context, ssl.SSLContext)
-        client = httpx.Client(verify=ssl_context)
+        with httpx.Client(verify=ssl_context) as client:
+            target = f"https://{args.host}:{args.port}{args.path}"
+            print(f"[client] target={target}")
 
-        target = f"https://{args.host}:{args.port}{args.path}"
-        print(f"[client] target={target}")
+            while not stop:
+                leaf = x509_source.get_x509_context().default_svid.cert_chain[0]
+                serial = hex(leaf.serial_number)
 
-        while not stop:
-            leaf = x509_source.svid.cert_chain[0]
-            serial = hex(leaf.serial_number)
+                try:
+                    resp = client.get(target, timeout=args.timeout)
+                    print(f"[client] ok status={resp.status_code} svid_serial={serial}")
+                except Exception as e:
+                    log_error(f"[client] fail svid_serial={serial}", e, args.debug)
 
-            try:
-                resp = client.get(target, timeout=args.timeout)
-                print(f"[client] ok status={resp.status_code} svid_serial={serial}")
-            except Exception as e:
-                log_error(f"[client] fail svid_serial={serial}", e, args.debug)
-
-            if not stop:
-                time.sleep(args.interval)
+                if not stop:
+                    time.sleep(args.interval)
 
     finally:
         if x509_source is not None:

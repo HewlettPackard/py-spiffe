@@ -160,7 +160,7 @@ class JwtSvid(object):
                             when the algorithm is not supported, when the header 'kid' is missing,
                             when the signature cannot be verified, or
                             when the 'aud' claim has an audience that is not in the audience list provided as parameter.
-            ArgumentError:     When the token is blank or cannot be parsed.
+            ArgumentError:     If the token is empty or jwt_bundle is None.
             AuthorityNotFoundError: If the authority cannot be found in the bundle using the value from the 'kid' header.
             InvalidTokenError: In case token is malformed and fails to decode, or when the trust domain of the
                                 SPIFFE ID from the 'sub' claim does not match the trust domain of the supplied
