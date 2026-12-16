@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+
+- Hardening: Servers built with `listen`, `SpiffeSSLContext` or `create_ssl_context` no longer resume TLS sessions, even if a session ID context is set on the context, so peer verification and `authorize_fn` apply to every handshake as configured. At the default settings, servers didn't resume sessions before either, because no session ID context is set. A client that offers a session now gets a full handshake. Before, with `cryptography` older than 51, the server aborted that handshake with `session id context uninitialized`. See [Session Resumption](README.md#session-resumption).
+
 ## [0.5.1] - 2026-12-16
 
 ### Deprecated

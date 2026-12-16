@@ -136,12 +136,18 @@ def _scripted() -> ScriptedSource:
             "configuring peer verification",
         ),
         ("set_options", RuntimeError("scripted"), "disabling TLS renegotiation"),
+        (
+            "set_session_cache_mode",
+            RuntimeError("scripted"),
+            "disabling TLS session resumption",
+        ),
     ],
     ids=[
         "key-openssl-error",
         "key-other-error",
         "verify-openssl-error",
         "options-other-error",
+        "session-cache-other-error",
     ],
 )
 def test_setup_failure_names_its_stage_and_keeps_the_cause(

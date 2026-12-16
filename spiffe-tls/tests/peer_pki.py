@@ -66,7 +66,12 @@ def _name(common_name: str) -> x509.Name:
     return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
 
 
-def _builder(subject: x509.Name, issuer: x509.Name, key: LeafKey) -> x509.CertificateBuilder:
+def _builder(
+    subject: x509.Name,
+    issuer: x509.Name,
+    key: LeafKey,
+    not_after: Optional[datetime.datetime] = None,
+) -> x509.CertificateBuilder:
     return (
         x509.CertificateBuilder()
         .subject_name(subject)
@@ -74,7 +79,7 @@ def _builder(subject: x509.Name, issuer: x509.Name, key: LeafKey) -> x509.Certif
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(_NOW - datetime.timedelta(hours=1))
-        .not_valid_after(_NOW + datetime.timedelta(days=1))
+        .not_valid_after(not_after or _NOW + datetime.timedelta(days=1))
     )
 
 
@@ -134,10 +139,12 @@ def leaf(
         ExtendedKeyUsageOID.CLIENT_AUTH,
     ),
     rsa_key: bool = False,
+    not_after: Optional[datetime.datetime] = None,
 ) -> Leaf:
     """Creates a leaf certificate.
 
-    With eku=None it has no extended key usage. With rsa_key it has an RSA key.
+    With eku=None it has no extended key usage. With rsa_key it has an RSA key. It
+    is valid for a day unless not_after is given.
     """
     key: LeafKey = (
         rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -145,7 +152,7 @@ def leaf(
         else ec.generate_private_key(ec.SECP256R1())
     )
     builder = (
-        _builder(_name("test-leaf"), issuer.cert.subject, key)
+        _builder(_name("test-leaf"), issuer.cert.subject, key, not_after)
         .add_extension(
             x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer.key.public_key()),
             critical=False,

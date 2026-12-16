@@ -528,6 +528,10 @@ class SpiffeSSLContext:
     context from the source's current state and the settings, and replaces the previous
     one. Sockets wrapped earlier keep the context they were created with.
 
+    A server doesn't resume TLS sessions, and none of its settings change that: every
+    handshake is a full one, and peer verification applies to each as verify_mode
+    configures it.
+
     Example:
         >>> from spiffe import X509Source
         >>> from spiffetls import SpiffeSSLContext

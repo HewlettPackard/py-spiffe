@@ -50,6 +50,12 @@ def create_ssl_context(
     against the source's current bundle for the trust domain of its SPIFFE ID. This
     applies with or without authorize_fn, which runs only for peers that passed.
     Replacing the verify callback on the returned context removes these checks.
+    As returned, the context doesn't resume TLS sessions: every handshake is a full one,
+    and these checks and authorize_fn apply to each as configured. Turning its session
+    cache back on and setting a session ID context makes resumption possible, and
+    resumed handshakes skip them. Such a change stays across source updates, which
+    update this context in place. pyOpenSSL 26.2 and later accept it only before a
+    connection has been created from the context.
 
     Deprecated: calling this function emits a FutureWarning, and it will be removed in a
     future release. The returned context is updated in place when the source changes.
