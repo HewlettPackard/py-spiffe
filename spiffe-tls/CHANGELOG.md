@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **`dial` timeout:** `dial` takes an optional keyword-only `timeout` in seconds that bounds building the context, connecting and the TLS handshake together. When it expires, `dial` closes its socket and raises `spiffetls.errors.DialTimeoutError`, a `TimeoutError` (not a `ConnectionError`). DNS resolution isn't bounded, and the returned connection has no timeout. `timeout` takes precedence over `socket.setdefaulttimeout()`. Without `timeout`, `dial` behaves as before.
+
 ## [0.5.2] - 2026-12-17
 
 ### Security

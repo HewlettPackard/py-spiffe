@@ -45,7 +45,10 @@ with X509Source(timeout_in_seconds=30) as x509_source:
 ### Client Connection
 
 This snippet connects to a server that must present the given SPIFFE ID. It leaves out reading from and writing to
-the connection. `dial` blocks until the TLS handshake completes; there's no timeout.
+the connection. `timeout` bounds connecting and the TLS handshake together. When it expires, `dial` raises
+`DialTimeoutError` from `spiffetls.errors`, a `TimeoutError` that `except ConnectionError` doesn't catch. The timeout
+doesn't cover DNS resolution or reads and writes on the returned connection, and `conn.settimeout()` gives non-blocking
+I/O with pyOpenSSL, not a timeout.
 
 ```python
 # Establish a secure connection to a TLS server
@@ -58,6 +61,7 @@ with X509Source(timeout_in_seconds=30) as x509_source:
         "localhost:8443",
         x509_source,
         authorize_fn=authorize_id(SpiffeId("spiffe://example.org/server")),
+        timeout=10.0,
     )
     try:
         ...  # use the connection
