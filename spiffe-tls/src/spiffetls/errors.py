@@ -44,6 +44,14 @@ class TLSConnectionError(PySpiffeError):
         self.context = context
 
 
+class DialTimeoutError(TimeoutError):
+    """Raised when `dial` doesn't connect and complete the TLS handshake within its timeout.
+
+    It's a `TimeoutError`, so also an `OSError`, but not a `ConnectionError` or a
+    `TLSConnectionError`.
+    """
+
+
 class ListenError(Exception):
     """Exception raised when a listening socket cannot be created."""
 
