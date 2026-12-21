@@ -25,6 +25,7 @@ under the License.
 
 from __future__ import annotations
 
+import datetime
 import http.client
 import logging
 from contextlib import contextmanager
@@ -42,7 +43,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
-from spiffe import SpiffeId, TrustDomain, X509Source
+from spiffe import SpiffeId, TrustDomain, X509Source, X509Svid
+from spiffe.svid.errors import InvalidLeafCertificateError
 from spiffetls import ListenOptions, SpiffeSSLContext, listen
 from spiffetls.mode import ClientTlsMode, ServerTlsMode
 from spiffetls.tlsconfig import authorize
@@ -575,6 +577,105 @@ def test_peer_with_wrong_purpose_is_rejected(
 
     # The role helpers also require the failure to be "certificate verify failed".
     assert not role(source, leaf(CA_A, [TARGET], eku=[eku]))
+
+
+# Peer leaves outside their validity period.
+
+_NOW = datetime.datetime.now(datetime.timezone.utc)
+_MINUTE = datetime.timedelta(minutes=1)
+
+# Both windows lie within the validity of CA_A and CA_B, so that only the leaf's own
+# validity is at fault.
+_EXPIRED = (_NOW - 50 * _MINUTE, _NOW - 10 * _MINUTE)
+_NOT_YET_VALID = (_NOW + 10 * _MINUTE, _NOW + 50 * _MINUTE)
+_FEDERATED_ID = "spiffe://b.test/service"
+
+VALIDITY_PEERS = {
+    "expired": leaf(CA_A, [TARGET], not_before=_EXPIRED[0], not_after=_EXPIRED[1]),
+    "not-yet-valid": leaf(
+        CA_A, [TARGET], not_before=_NOT_YET_VALID[0], not_after=_NOT_YET_VALID[1]
+    ),
+    "expired-federated": leaf(
+        CA_B, [_FEDERATED_ID], not_before=_EXPIRED[0], not_after=_EXPIRED[1]
+    ),
+    "not-yet-valid-federated": leaf(
+        CA_B, [_FEDERATED_ID], not_before=_NOT_YET_VALID[0], not_after=_NOT_YET_VALID[1]
+    ),
+}
+
+PEER_ROLES = [
+    pytest.param(_listen_accepts, id="listen"),
+    pytest.param(dial_accepts, id="dial"),
+    pytest.param(_adapter_server, id="adapter-server"),
+    pytest.param(_adapter_client, id="adapter-client"),
+]
+
+
+@pytest.mark.parametrize("role", PEER_ROLES)
+@pytest.mark.parametrize("case", list(VALIDITY_PEERS))
+def test_peer_outside_its_validity_period_is_rejected(
+    source: X509Source, role: Callable[[X509Source, Leaf], bool], case: str
+) -> None:
+    # The chain is otherwise valid for its trust domain. The role helpers also require
+    # the failure to be "certificate verify failed".
+    assert not role(source, VALIDITY_PEERS[case])
+
+
+@pytest.mark.parametrize("role", [r for _, r in ROLES], ids=[n for n, _ in ROLES])
+@pytest.mark.parametrize("case", list(VALIDITY_PEERS))
+def test_peer_outside_its_validity_period_never_reaches_permissive_authorize_fn(
+    source: X509Source, role: Role, case: str
+) -> None:
+    calls: List[crypto.X509] = []
+
+    def permissive(cert: crypto.X509) -> bool:
+        calls.append(cert)
+        return True
+
+    assert not role(source, VALIDITY_PEERS[case], permissive)
+    assert not calls
+
+
+# Peer leaves without Basic Constraints or Key Usage.
+#
+# The X509-SVID specification requires leaves to be issued with cA false (section 4.1)
+# and with Key Usage that sets digitalSignature (section 4.3). For validation, section
+# 5.2 requires cA to be false and keyCertSign and cRLSign not to be set; it doesn't say
+# how to treat a leaf without the extensions. X509Svid rejects such a leaf. Peer
+# verification checks the extensions only when they are present, so it accepts one.
+#
+# The tests below pin that acceptance, which is not the intended contract: spiffe-tls
+# 0.6.0 is to reject these leaves as hardening. When these tests fail because of that,
+# replace them with tests that assert the rejection.
+
+MISSING_EXTENSION_PEERS = {
+    "no-basic-constraints": leaf(CA_A, [TARGET], basic_constraints=False),
+    "no-key-usage": leaf(CA_A, [TARGET], key_usage=False),
+    "no-basic-constraints-and-no-key-usage": leaf(
+        CA_A, [TARGET], basic_constraints=False, key_usage=False
+    ),
+}
+
+
+@pytest.mark.parametrize("role", PEER_ROLES)
+@pytest.mark.parametrize("case", list(MISSING_EXTENSION_PEERS))
+def test_characterization_peer_leaf_missing_basic_constraints_or_key_usage_is_accepted(
+    source: X509Source, role: Callable[[X509Source, Leaf], bool], case: str
+) -> None:
+    # Characterizes today's behavior, which spiffe-tls 0.6.0 is to change.
+    assert role(source, MISSING_EXTENSION_PEERS[case])
+
+
+@pytest.mark.parametrize("case", list(MISSING_EXTENSION_PEERS))
+def test_svid_admission_rejects_a_leaf_missing_basic_constraints_or_key_usage(
+    case: str,
+) -> None:
+    # The contrast the characterization tests above pin: the same leaves that
+    # authenticate as peers cannot be loaded as an SVID.
+    peer = MISSING_EXTENSION_PEERS[case]
+
+    with pytest.raises(InvalidLeafCertificateError):
+        X509Svid.parse_raw(peer.chain_der(), peer.key_der())
 
 
 # System trust store (WebPKI opt-ins). The extra authority stands in for a system root.

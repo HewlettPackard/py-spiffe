@@ -71,6 +71,7 @@ def _builder(
     issuer: x509.Name,
     key: LeafKey,
     not_after: Optional[datetime.datetime] = None,
+    not_before: Optional[datetime.datetime] = None,
 ) -> x509.CertificateBuilder:
     return (
         x509.CertificateBuilder()
@@ -78,7 +79,7 @@ def _builder(
         .issuer_name(issuer)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(_NOW - datetime.timedelta(hours=1))
+        .not_valid_before(not_before or _NOW - datetime.timedelta(hours=1))
         .not_valid_after(not_after or _NOW + datetime.timedelta(days=1))
     )
 
@@ -140,26 +141,36 @@ def leaf(
     ),
     rsa_key: bool = False,
     not_after: Optional[datetime.datetime] = None,
+    not_before: Optional[datetime.datetime] = None,
+    basic_constraints: bool = True,
+    key_usage: bool = True,
 ) -> Leaf:
     """Creates a leaf certificate.
 
     With eku=None it has no extended key usage. With rsa_key it has an RSA key. It
-    is valid for a day unless not_after is given.
+    is valid from an hour ago for a day unless not_before or not_after is given. With
+    basic_constraints=False it has no Basic Constraints extension, and with
+    key_usage=False no Key Usage extension.
     """
     key: LeafKey = (
         rsa.generate_private_key(public_exponent=65537, key_size=2048)
         if rsa_key
         else ec.generate_private_key(ec.SECP256R1())
     )
-    builder = (
-        _builder(_name("test-leaf"), issuer.cert.subject, key, not_after)
-        .add_extension(
-            x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer.key.public_key()),
-            critical=False,
-        )
-        .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
-        .add_extension(_key_usage(True, key_cert_sign, crl_sign), critical=True)
+    builder = _builder(
+        _name("test-leaf"), issuer.cert.subject, key, not_after, not_before
+    ).add_extension(
+        x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer.key.public_key()),
+        critical=False,
     )
+    if basic_constraints:
+        builder = builder.add_extension(
+            x509.BasicConstraints(ca=ca, path_length=None), critical=True
+        )
+    if key_usage:
+        builder = builder.add_extension(
+            _key_usage(True, key_cert_sign, crl_sign), critical=True
+        )
     if eku is not None:
         builder = builder.add_extension(x509.ExtendedKeyUsage(eku), critical=False)
     names: List[x509.GeneralName] = [x509.UniformResourceIdentifier(u) for u in uris]
