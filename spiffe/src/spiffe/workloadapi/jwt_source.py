@@ -17,7 +17,7 @@ under the License.
 import logging
 import threading
 import warnings
-from typing import Optional, Set, Callable, List, FrozenSet
+from typing import Optional, Set, Callable, List, FrozenSet, Tuple
 
 from spiffe.spiffe_id.spiffe_id import SpiffeId
 from spiffe.bundle.jwt_bundle.jwt_bundle import JwtBundle
@@ -82,7 +82,8 @@ class JwtSource:
         self._error: Optional[Exception] = None
         self._closed = False
         self._lock = threading.Lock()
-        self._subscribers: List[Callable[[], None]] = []
+        # A tuple that subscribe and unsubscribe replace under _subscribers_lock.
+        self._subscribers: Tuple[Callable[[], None], ...] = ()
         self._subscribers_lock = threading.Lock()
 
         # Track ownership: if we create the client, we own it
@@ -245,17 +246,34 @@ class JwtSource:
 
         close() requests cancellation of the Workload API stream without waiting for the watcher
         thread to terminate.
+
+        A closed source stores no further update. An update already stored when the source closes
+        may still finish calling subscribers, which see is_closed() return True, after close()
+        returns.
         """
-        _logger.info("Closing JWT Source")
         self._release()
+        _logger.info("Closing JWT Source")
 
     def _release(self) -> None:
         """Closes the source, cancels its stream and closes the client if it owns it."""
         with self._lock:
             self._closed = True
 
-        self._cancel_stream()
-        self._close_owned_client()
+        self._finish_closing()
+
+    def _finish_closing(self) -> None:
+        """Releases what a closed source holds and wakes a waiting constructor.
+
+        Each step runs even if an earlier one raises, as logging a failure can.
+        """
+        try:
+            self._cancel_stream()
+        finally:
+            try:
+                self._close_owned_client()
+            finally:
+                # A closed source discards updates, so no update will wake it.
+                self._initialization_event.set()
 
     def _cancel_stream(self) -> None:
         cancel_handler: Optional[StreamCancelHandler]
@@ -315,24 +333,33 @@ class JwtSource:
         """
         Allows clients to register a callback function for updates on the source.
 
+        The callback runs without internal locks held, so it may call close(),
+        subscribe_for_updates and unsubscribe_for_updates. Subscribing to a closed source
+        succeeds, but the callback is never called.
+
         Args:
             callback (Callable[[], None]): The callback function to register.
         """
         with self._subscribers_lock:
-            self._subscribers.append(callback)
+            self._subscribers = (*self._subscribers, callback)
 
     def unsubscribe_for_updates(self, callback: Callable[[], None]) -> None:
         """
         Allows clients to unregister a previously registered callback function.
 
+        It also works on a closed source. An update already being applied may still call the
+        callback after this returns.
+
         Args:
             callback (Callable[[], None]): The callback function to unregister.
         """
         with self._subscribers_lock:
+            subscribers = list(self._subscribers)
             try:
-                self._subscribers.remove(callback)
+                subscribers.remove(callback)
             except ValueError:
-                pass
+                return
+            self._subscribers = tuple(subscribers)
 
     def _start_watcher(self) -> None:
         cancel_handler = self._workload_api_client.stream_jwt_bundles(
@@ -341,17 +368,22 @@ class JwtSource:
         self._set_client_cancel_handler(cancel_handler)
 
     def _set_jwt_bundle_set(self, jwt_bundle_set: JwtBundleSet) -> None:
-        _logger.debug('JWT Source: setting new bundle update')
+        # One critical section: the update is stored and dispatched, or the source has
+        # closed and it is discarded.
         with self._lock:
+            if self._closed:
+                return
             self._jwt_bundle_set = jwt_bundle_set
+            # Read without _subscribers_lock: the tuple never changes, and unsubscribe holds
+            # that lock while it runs __eq__, which may be waiting for _lock.
+            subscribers = self._subscribers
 
         # Signal that the JwtSource has been successfully initialized
         self._initialization_event.set()
-        self._notify_subscribers()
+        self._notify_subscribers(subscribers)
+        _logger.debug('JWT Source: setting new bundle update')
 
-    def _notify_subscribers(self) -> None:
-        with self._subscribers_lock:
-            subscribers = list(self._subscribers)
+    def _notify_subscribers(self, subscribers: Tuple[Callable[[], None], ...]) -> None:
         for callback in subscribers:
             try:
                 callback()
@@ -359,13 +391,18 @@ class JwtSource:
                 _logger.exception(f"An error occurred while notifying a subscriber: {err}")
 
     def _on_error(self, error: Exception) -> None:
-        self._log_error(error)
+        # The first closure wins: a later error doesn't change what the getters report.
         with self._lock:
-            self._error = error
-            self._closed = True
-        self._cancel_stream()
-        self._close_owned_client()
-        self._initialization_event.set()
+            already_closed = self._closed
+            if not already_closed:
+                self._error = error
+                self._closed = True
+        # Log last: logging runs caller code, which may raise.
+        self._finish_closing()
+        if already_closed:
+            _logger.warning(f"JWT Source: ignoring an error after closure: {error}")
+        else:
+            self._log_error(error)
 
     @staticmethod
     def _log_error(err: Exception) -> None:
