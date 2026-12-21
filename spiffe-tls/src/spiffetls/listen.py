@@ -80,8 +80,12 @@ def listen(
     The returned listener follows the source: after every update, accept() uses a new context
     that holds the source's current credentials and bundles. Connections that were accepted
     earlier keep the context they were created with. The listener's context is replaced on every
-    update, so settings applied to listener.get_context() (for example a minimum TLS version or an
-    ALPN selection callback) do not carry over to the next generation.
+    update. pyOpenSSL 26.2 and later refuse settings on listener.get_context() (for example a minimum
+    TLS version, an ALPN selection callback or a cipher list) with ValueError, because the
+    listener has created a connection from the context by the time listen() returns. With earlier
+    versions a setting applies, but it doesn't carry over to the next generation. SpiffeSSLContext
+    applies its own settings (verify mode and flags, ciphers, ALPN protocols, options and TLS versions)
+    to every new context, but it has no ALPN selection callback and no authorize_fn.
 
     The listener's contexts don't resume TLS sessions: every handshake is a full one, and peer
     verification and authorize_fn apply to each as tls_mode and options configure them. Turning the

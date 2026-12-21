@@ -139,7 +139,9 @@ context is set on the context.
 
 An application that turns the session cache back on and sets a session ID context on a context from `listen` or
 `create_ssl_context` makes resumption possible again, and resumed handshakes then skip peer verification and
-`authorize_fn`. Their API documentation says when such a change is possible and how long it lasts.
+`authorize_fn`. Their API documentation says when such a change is possible and how long it lasts. With pyOpenSSL 26.2
+and later, the change raises `ValueError` on the context of a listener from `listen`, which has created a connection by
+the time `listen` returns.
 
 Without resumption, every connection costs a full handshake, with one more round trip on TLS 1.2 than a resumed one.
 If clients connect often, reuse connections, for example with HTTP keep-alive or a connection pool.
@@ -150,10 +152,13 @@ If clients connect often, reuse connections, for example with HTTP keep-alive or
 chain, bundles, verification and options) and use it for new connections. Connections that already exist keep the
 context they were created with. `dial` builds one context per call and does not follow later updates.
 
-The context of the listener returned by `listen` is therefore a snapshot of one generation. Settings applied to
-`listener.get_context()`, for example a minimum TLS version or an ALPN selection callback, do not carry over to the
-next generation. A `SpiffeSSLContext` applies the settings made through its own properties and methods (verify mode
-and flags, ciphers, ALPN protocols, options and TLS versions) to every new context.
+The context of the listener returned by `listen` is therefore a snapshot of one generation. With pyOpenSSL 26.2 and
+later, `listen` has already created a connection from that context when it returns, so a setting applied to
+`listener.get_context()` (for example `set_min_proto_version`, `set_alpn_select_callback` or `set_cipher_list`) raises
+`ValueError`. With earlier versions the setting applies, but it doesn't carry over to the next generation. A
+`SpiffeSSLContext` applies the settings made through its own properties and methods (verify mode and flags, ciphers,
+ALPN protocols, options and TLS versions) to every new context, so use it for those settings. It has no ALPN selection
+callback and no `authorize_fn`.
 
 `create_ssl_context` is deprecated: it emits a `FutureWarning` and will be removed in a future release. It returns one
 context that is updated in place when the source changes, and pyOpenSSL 26.2 and later refuse to change a context once

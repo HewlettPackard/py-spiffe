@@ -120,7 +120,11 @@ class JwtSource:
 
     @property
     def bundles(self) -> FrozenSet[JwtBundle]:
-        """Returns the set of all JwtBundles."""
+        """Returns the set of all JwtBundles.
+
+        The set is new on every call, but the JwtBundle objects in it are the source's own, not copies.
+        JwtBundle has no public method that changes it.
+        """
         with self._lock:
             if self._error is not None:
                 raise JwtSourceError(
@@ -217,6 +221,8 @@ class JwtSource:
     def get_bundle_for_trust_domain(self, trust_domain: TrustDomain) -> Optional[JwtBundle]:
         """Returns the JWT bundle for the given trust domain.
 
+        The bundle is the source's own, not a copy. JwtBundle has no public method that changes it.
+
         Raises:
             JwtSourceError: In case this JWT Source is closed.
         """
@@ -236,6 +242,9 @@ class JwtSource:
 
         IMPORTANT: client code must call this method when the JwtSource is not needed anymore, as the
         source keeps its Workload API stream open until then.
+
+        close() requests cancellation of the Workload API stream without waiting for the watcher
+        thread to terminate.
         """
         _logger.info("Closing JWT Source")
         self._release()

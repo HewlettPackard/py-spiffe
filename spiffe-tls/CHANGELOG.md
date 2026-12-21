@@ -6,6 +6,10 @@
 
 - **`dial` timeout:** `dial` takes an optional keyword-only `timeout` in seconds that bounds building the context, connecting and the TLS handshake together. When it expires, `dial` closes its socket and raises `spiffetls.errors.DialTimeoutError`, a `TimeoutError` (not a `ConnectionError`). DNS resolution isn't bounded, and the returned connection has no timeout. `timeout` takes precedence over `socket.setdefaulttimeout()`. Without `timeout`, `dial` behaves as before.
 
+### Changed
+
+- **Documentation:** With pyOpenSSL 26.2 or later, a setting applied to `listener.get_context()` (for example `set_min_proto_version`, `set_alpn_select_callback` or `set_cipher_list`) raises `ValueError`, because `listen` has already created a connection from that context. Earlier versions applied the setting, but it didn't carry over to the next context generation. `SpiffeSSLContext` applies its own settings to every new context, but it has no ALPN selection callback and no `authorize_fn`. See [Credential Rotation](README.md#credential-rotation).
+
 ## [0.5.2] - 2026-12-17
 
 ### Security

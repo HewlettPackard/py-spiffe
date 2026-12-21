@@ -49,8 +49,8 @@ class X509Context(object):
     def default_svid(self) -> X509Svid:
         """Returns the default X509-SVID (the first in the list).
 
-        See the SPIFFE Workload API standard Section 5.3.
-        (https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md#53-default-identity)
+        See the SPIFFE Workload API standard Section 8.
+        (https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md#8-default-identity)
 
         Returns:
             The first X509Svid object in the list, None in case the X509Context has no objects in the X509Svid list.

@@ -35,7 +35,15 @@ This module provides an implementation of an X.509 Source.
 
 
 class X509Source:
-    """Source of X509-SVIDs and X.509 bundles maintained via the Workload API."""
+    """Source of X509-SVIDs and X.509 bundles maintained via the Workload API.
+
+    Ownership of returned objects: the accessors (get_x509_context, get_bundle_for_trust_domain and the
+    deprecated svid and bundles) return the source's own X509Svid and X509Bundle objects, not copies.
+    X509Bundle.add_authority and remove_authority change the bundle for every holder, including the
+    source, and so the trust anchors that later calls return, until a Workload API update replaces the
+    source's bundles. Don't mutate returned objects. spiffe 0.5.0 will return copies or immutable views
+    from every public accessor.
+    """
 
     def __init__(
         self,
@@ -50,8 +58,8 @@ class X509Source:
            If the constructor raises, including on KeyboardInterrupt or SystemExit while it waits, it closes the
            source first; a client that was passed in stays open.
 
-           In case the underlying Workload API connection returns an unretryable error, the source will be closed and
-           no methods on the source will be available.
+           If the Workload API returns an unretryable error, the source closes itself, with the same effect as
+           close().
 
 
         Args:
@@ -125,7 +133,11 @@ class X509Source:
 
     @property
     def svid(self) -> X509Svid:
-        """Returns an X509-SVID from the source."""
+        """Returns the X509-SVID that the source holds, not a copy.
+
+        Raises:
+            X509SourceError: In case this X509Source is closed or has an error.
+        """
         warnings.warn(
             (
                 'X509Source.svid is deprecated; '
@@ -144,7 +156,14 @@ class X509Source:
             return self._x509_svid
 
     def get_x509_context(self) -> X509Context:
-        """Returns a coherent X509Context snapshot for this source."""
+        """Returns an X509Context whose SVID and bundles come from the same Workload API update.
+
+        The X509Context and its X509BundleSet are new objects, but the X509Svid and X509Bundle objects in
+        them are the source's own. Don't mutate them; see the class documentation.
+
+        Raises:
+            X509SourceError: In case this X509Source is closed or has an error.
+        """
         with self._lock:
             if self._error is not None:
                 raise X509SourceError(
@@ -161,7 +180,14 @@ class X509Source:
 
     @property
     def bundles(self) -> FrozenSet[X509Bundle]:
-        """Returns the set of all X509Bundles."""
+        """Returns the set of all X509Bundles.
+
+        The set is new on every call, but the X509Bundle objects in it are the source's own. See
+        the class documentation for what that means for changing them.
+
+        Raises:
+            X509SourceError: In case this X509Source is closed or has an error.
+        """
         warnings.warn(
             (
                 'X509Source.bundles is deprecated; '
@@ -180,7 +206,13 @@ class X509Source:
             return frozenset(self._x509_bundle_set.bundles)
 
     def get_bundle_for_trust_domain(self, trust_domain: TrustDomain) -> Optional[X509Bundle]:
-        """Returns the X.509 bundle for the given trust domain."""
+        """Returns the X.509 bundle for the given trust domain, or None if the source has none.
+
+        The bundle is the source's own, not a copy. See the class documentation for what that means for changing it.
+
+        Raises:
+            X509SourceError: In case this X509Source is closed or has an error.
+        """
         with self._lock:
             if self._error is not None:
                 raise X509SourceError(
@@ -191,11 +223,16 @@ class X509Source:
             return self._x509_bundle_set.get_bundle_for_trust_domain(trust_domain)
 
     def close(self) -> None:
-        """Closes this X509Source closing the underlying connection with the Workload API. Once the source is closed,
-        no methods can be called on it.
+        """Closes this X509Source and its stream, and its client if the source created it.
 
-        It is recommended that when an instance of an X509Source is no longer used the close() method be called on it,
-        in order to liberate the resources used by the underlying connection with the Workload API.
+        A client passed to the constructor stays open, and the caller is responsible for closing it.
+        After close, svid, get_x509_context, bundles and get_bundle_for_trust_domain raise X509SourceError.
+
+        close() requests cancellation of the Workload API stream without waiting for the watcher
+        thread to terminate.
+
+        IMPORTANT: client code must call this method when the X509Source is not needed anymore, as the
+        source keeps its Workload API stream open until then.
         """
         _logger.info("Closing X.509 Source")
         self._release()
@@ -253,7 +290,10 @@ class X509Source:
                 )
 
     def is_closed(self) -> bool:
-        """Checks if the source has been closed, disallowing further operations."""
+        """Returns whether the source is closed, by close() or after an unretryable Workload API error.
+
+        See close() for how a closed source behaves.
+        """
         with self._lock:
             return self._closed
 
