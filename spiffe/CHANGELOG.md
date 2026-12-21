@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Changed
+- **Documentation:** The `X509Source` accessors return the source's own
+  `X509Bundle` objects, not copies, although `get_x509_context` was
+  documented as a snapshot. Don't mutate them: `add_authority` or
+  `remove_authority` on a returned bundle changes the trust anchors the
+  source returns until the next Workload API update. `spiffe` 0.5.0
+  will return copies or immutable views.
+- **Documentation:** `X509Source.close()` and `JwtSource.close()`
+  return without waiting for the watcher thread to end, and now say so.
+
 ### Fixed
 - **JWT bundles:** `JwtBundle.parse` now accepts an empty `keys`
   array or `null` with every supported PyJWT version. Previously,
