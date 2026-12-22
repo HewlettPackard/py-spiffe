@@ -17,6 +17,7 @@ under the License.
 import grpc
 import threading
 from collections.abc import Callable
+from concurrent.futures import Future, wait
 from pathlib import Path
 from typing import Generic, TypeVar
 from unittest.mock import Mock
@@ -27,6 +28,28 @@ _T = TypeVar('_T')
 def read_file_bytes(filename: Path | str) -> bytes:
     with open(filename, 'rb') as file:
         return file.read()
+
+
+def run_with_time_limit(call: Callable[[], _T], seconds: float = 10.0) -> _T:
+    """Returns what `call` returns or raises what it raises, or TimeoutError after `seconds`.
+
+    The call runs on a daemon thread, which is left behind on a timeout and can't block the
+    interpreter's exit. The limit can't interrupt a call that never releases the GIL.
+    """
+    future: Future[_T] = Future()
+
+    def run() -> None:
+        try:
+            result = call()
+        except BaseException as error:
+            future.set_exception(error)
+        else:
+            future.set_result(result)
+
+    threading.Thread(target=run, daemon=True).start()
+    if not wait([future], timeout=seconds).done:
+        raise TimeoutError(f'call still running after {seconds} seconds')
+    return future.result()
 
 
 class FakeCall(grpc.Call, grpc.RpcError):

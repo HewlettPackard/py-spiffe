@@ -32,19 +32,21 @@ import pytest
 
 from spiffe import SpiffeId, TrustDomain
 from spiffe.spiffe_id.spiffe_id import SpiffeIdError, TrustDomainError
+from testutils.utils import run_with_time_limit
 
-CORPUS_TAG = "v0.3.0"
-CORPUS_COMMIT = "20d27ddf0da04d16345288e107237023247ecddc"
+CORPUS_TAG = "v0.4.0"
+CORPUS_COMMIT = "816c4fd451464093804c00353be26ced46090afe"
 MANIFEST_PATH = Path(__file__).parent / "conformance" / "spiffe-id.json"
 MANIFEST_SHA256 = "b9ee0a4bc92e4943dcadfadfa8dc1acde39a0590810de71d82f6f256984111e3"
 
 
 # Each operation returns the case's value on accept, or None when the API
 # raises its documented invalid-input exception. Any other exception
-# propagates and fails the case.
+# propagates and fails the case, the TimeoutError of a call that exceeds its
+# time limit included.
 def parse_id(input: str) -> Optional[dict[str, str]]:
     try:
-        spiffe_id = SpiffeId(input)
+        spiffe_id = run_with_time_limit(lambda: SpiffeId(input))
     except SpiffeIdError:
         return None
     return {"trust_domain": spiffe_id.trust_domain.name, "path": spiffe_id.path}
@@ -52,7 +54,7 @@ def parse_id(input: str) -> Optional[dict[str, str]]:
 
 def parse_trust_domain(input: str) -> Optional[dict[str, str]]:
     try:
-        trust_domain = TrustDomain(input)
+        trust_domain = run_with_time_limit(lambda: TrustDomain(input))
     except TrustDomainError:
         return None
     return {"trust_domain": trust_domain.name}
