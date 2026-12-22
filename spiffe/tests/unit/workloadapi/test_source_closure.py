@@ -132,6 +132,27 @@ class _ReportingClient(_FakeClient):
         return self.cancel_handler
 
 
+class _LateHandlerClient(_FakeClient):
+    """Sends the first update and returns the cancel handler only once install is called."""
+
+    def __init__(self, first_update: object) -> None:
+        super().__init__(first_update)
+        self._may_return = threading.Event()
+
+    def _stream(
+        self, on_success: Callable[[Any], None], on_error: Callable[[Exception], None]
+    ) -> _FakeCancelHandler:
+        handler = super()._stream(on_success, on_error)
+        assert self._may_return.wait(_TIMEOUT)
+        return handler
+
+    def install(self) -> None:
+        """Lets the source install the cancel handler and waits until it has."""
+        self._may_return.set()
+        self.watcher.join(_TIMEOUT)
+        assert not self.watcher.is_alive()
+
+
 class _FailingCancelHandler(_FakeCancelHandler):
     def cancel(self) -> None:
         super().cancel()
@@ -325,6 +346,15 @@ def _read(source: _Source) -> object:
     if isinstance(source, X509Source):
         return source.get_x509_context()
     return source.bundles
+
+
+def _material(held: object) -> list[object]:
+    """The SVIDs and bundles in an update or in what _read returns."""
+    if isinstance(held, X509Context):
+        return [*held.x509_svids, *held.x509_bundle_set.bundles]
+    if isinstance(held, JwtBundleSet):
+        return [*held.bundles]
+    return [*cast(frozenset[JwtBundle], held)]
 
 
 def _assert_closed_by(source: _Source, closure: str) -> None:
@@ -701,6 +731,65 @@ def test_unsubscribe_releases_a_subscriber_whose_finalizer_reads_the_source(
     assert calls == []
 
 
+@pytest.mark.parametrize(
+    'source_type, replaced',
+    [(X509Source, 'svid'), (X509Source, 'bundle set'), (JwtSource, 'bundle set')],
+)
+def test_finalizer_of_replaced_material_can_read_the_source(
+    source_type: type[_Source], replaced: str
+) -> None:
+    source, client = _open(source_type)
+    client.first_update = None  # the source now holds the only references
+    update = _new_update(source_type)
+    calls: list[str] = []
+    read: list[object] = []
+
+    def read_source() -> None:
+        calls.append('finalizer')
+        read.append(_read(source))
+
+    weakref.finalize(_stored(source)[0 if replaced == 'svid' else -1], read_source)
+    source.subscribe_for_updates(lambda: calls.append('subscriber'))
+
+    _Worker(lambda: client.deliver(update)).join()
+
+    # The old material is released before subscribers run, and the finalizer sees the new one.
+    assert calls == ['finalizer', 'subscriber']
+    assert list(map(id, _material(read[0]))) == list(map(id, _material(update)))
+
+
+class _ReadsOnMissingAttribute:
+    """Reads the source when an attribute lookup misses."""
+
+    def __getattr__(self, name: str) -> Any:
+        self.is_closed()
+        raise AttributeError(name)
+
+
+class _X509SourceWithGetattr(_ReadsOnMissingAttribute, X509Source):
+    pass
+
+
+class _JwtSourceWithGetattr(_ReadsOnMissingAttribute, JwtSource):
+    pass
+
+
+@pytest.mark.parametrize(
+    'source_type, subclass',
+    [(X509Source, _X509SourceWithGetattr), (JwtSource, _JwtSourceWithGetattr)],
+)
+def test_first_update_with_a_getattr_that_reads_the_source(
+    source_type: type[_Source], subclass: type[_Source]
+) -> None:
+    update = _new_update(source_type)
+    client = cast(WorkloadApiClient, _FakeClient(update))
+    sources: list[_Source] = []
+
+    _Worker(lambda: sources.append(subclass(client))).join()
+
+    assert list(map(id, _material(_read(sources[0])))) == list(map(id, _material(update)))
+
+
 class _Unprintable:
     def __call__(self) -> None:
         pass
@@ -805,6 +894,39 @@ def test_a_failing_release_step_and_log_handler_do_not_stop_the_other_steps(
 
     with _logging_to(source_type, _FailingHandler()):
         _Worker(act).join()
+
+    _assert_released(client)
+
+
+@pytest.mark.parametrize('closure', _CLOSURES)
+@pytest.mark.parametrize('source_type', _SOURCES)
+def test_handler_installed_while_the_source_closes_is_cancelled_once(
+    source_type: type[_Source], closure: str
+) -> None:
+    client = _LateHandlerClient(_new_update(source_type))
+    source = _construct(source_type, client, timeout=_TIMEOUT)
+    # Installs the handler once the source is closed and before it cancels its stream.
+    source._lock = _HookedLock(  # type: ignore[assignment]
+        lambda: source._closed, client.install
+    )
+
+    _Worker(partial(_close, source, client, closure)).join()
+
+    assert not client.watcher.is_alive()
+    _assert_released(client)
+
+
+@pytest.mark.parametrize('closure', _CLOSURES)
+@pytest.mark.parametrize('source_type', _SOURCES)
+def test_handler_installed_after_closure_is_cancelled_once(
+    source_type: type[_Source], closure: str
+) -> None:
+    client = _LateHandlerClient(_new_update(source_type))
+    source = _construct(source_type, client, timeout=_TIMEOUT)
+
+    _Worker(partial(_close, source, client, closure)).join()
+    assert client.cancel_handler.cancel_count == 0
+    client.install()
 
     _assert_released(client)
 
