@@ -33,8 +33,8 @@ import pytest
 from spiffe import SpiffeId, TrustDomain
 from spiffe.spiffe_id.spiffe_id import SpiffeIdError, TrustDomainError
 
-CORPUS_TAG = "v0.2.0"
-CORPUS_COMMIT = "a3dcf056ca52410303d2040abe2099cd084a26f5"
+CORPUS_TAG = "v0.3.0"
+CORPUS_COMMIT = "20d27ddf0da04d16345288e107237023247ecddc"
 MANIFEST_PATH = Path(__file__).parent / "conformance" / "spiffe-id.json"
 MANIFEST_SHA256 = "b9ee0a4bc92e4943dcadfadfa8dc1acde39a0590810de71d82f6f256984111e3"
 
