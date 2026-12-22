@@ -33,10 +33,10 @@ import pytest
 from spiffe import SpiffeId, TrustDomain
 from spiffe.spiffe_id.spiffe_id import SpiffeIdError, TrustDomainError
 
-CORPUS_TAG = "v0.1.1"
-CORPUS_COMMIT = "18e0bbeeba76769428726c81c0e18b3077ed0d6e"
+CORPUS_TAG = "v0.2.0"
+CORPUS_COMMIT = "a3dcf056ca52410303d2040abe2099cd084a26f5"
 MANIFEST_PATH = Path(__file__).parent / "conformance" / "spiffe-id.json"
-MANIFEST_SHA256 = "068e474d0901682625f04189841bacad23ae6fe3afd2ab0df40d40c6c73d4415"
+MANIFEST_SHA256 = "b9ee0a4bc92e4943dcadfadfa8dc1acde39a0590810de71d82f6f256984111e3"
 
 
 # Each operation returns the case's value on accept, or None when the API
