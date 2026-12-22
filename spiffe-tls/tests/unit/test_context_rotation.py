@@ -312,21 +312,25 @@ def test_update_during_construction_is_published_without_another_update(
 # dial() builds one context for its connection and never follows the source.
 
 
+def _subscription_count(source: X509Source) -> int:
+    # Read on every call: the source replaces the collection when subscriptions change.
+    return len(source._subscribers)  # pyright: ignore[reportPrivateUsage]
+
+
 def test_dial_does_not_subscribe_and_its_connection_keeps_its_context() -> None:
     own = leaf(INTERMEDIATE, [OWN_ID])
     scripted = ScriptedSource(_response(own))
-    subscribers = scripted.source._subscribers  # pyright: ignore[reportPrivateUsage]
     try:
         with peer_server(leaf(INTERMEDIATE, ["spiffe://a.test/peer"])) as (host, port):
-            before = len(subscribers)
+            before = _subscription_count(scripted.source)
             connection = dial(f"{host}:{port}", scripted.source)
             try:
                 context = connection.get_context()
-                assert len(subscribers) == before
+                assert _subscription_count(scripted.source) == before
 
                 scripted.update(_response(leaf(INTERMEDIATE, [OWN_ID])))
 
-                assert len(subscribers) == before
+                assert _subscription_count(scripted.source) == before
                 assert connection.get_context() is context
                 local = connection.get_certificate()
                 assert local is not None
@@ -435,22 +439,20 @@ def test_failed_update_keeps_serving_the_last_complete_context(
 
 
 def test_dropped_listener_unsubscribes_from_the_source(scripted: ScriptedSource) -> None:
-    subscribers = scripted.source._subscribers  # pyright: ignore[reportPrivateUsage]
-    before = len(subscribers)
+    before = _subscription_count(scripted.source)
     server = listen("127.0.0.1:0", scripted.source)
-    assert len(subscribers) == before + 1
+    assert _subscription_count(scripted.source) == before + 1
 
     server.close()
     del server
     gc.collect()
     scripted.update(_response(leaf(INTERMEDIATE, [OWN_ID])))
 
-    assert len(subscribers) == before
+    assert _subscription_count(scripted.source) == before
 
 
 def test_failed_listen_leaves_no_subscription(scripted: ScriptedSource) -> None:
-    subscribers = scripted.source._subscribers  # pyright: ignore[reportPrivateUsage]
-    before = len(subscribers)
+    before = _subscription_count(scripted.source)
     taken = socket.socket()
     taken.bind(("127.0.0.1", 0))
     taken.listen(1)
@@ -460,7 +462,7 @@ def test_failed_listen_leaves_no_subscription(scripted: ScriptedSource) -> None:
     finally:
         taken.close()
 
-    assert len(subscribers) == before
+    assert _subscription_count(scripted.source) == before
 
 
 def test_closed_listener_is_not_kept_alive_by_the_source(scripted: ScriptedSource) -> None:

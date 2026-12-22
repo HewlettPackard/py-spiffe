@@ -22,6 +22,13 @@
   now raises `ParseJWTBundleError` consistently. PyJWT 2.5.0 and
   later previously treated these as empty bundles. Such malformed
   updates close `JwtSource` for all trust domains.
+- **Workload API:** `X509Source` and `JwtSource` could store an update
+  and call subscribers after they had closed, through `close()` or an
+  unretryable Workload API error. A closed source now discards later
+  updates. An update already being applied when the source closes may
+  still run its `svid_picker`, or finish calling subscribers, after
+  `close()` returns. An error that arrives after closure is logged as a
+  warning and no longer changes what the getters report.
 
 ### Deprecated
 - **Workload API:** Calling `JwtSource.fetch_svid` or `fetch_svids` on a

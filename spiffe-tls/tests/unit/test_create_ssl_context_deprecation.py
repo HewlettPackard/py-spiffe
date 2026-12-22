@@ -309,12 +309,16 @@ def test_deprecated_factory_trusts_an_added_authority_after_its_first_connection
     assert after.accepted, after.error
 
 
+def _subscription_count(source: X509Source) -> int:
+    # Read on every call: the source replaces the collection when subscriptions change.
+    return len(source._subscribers)  # pyright: ignore[reportPrivateUsage]
+
+
 def test_deprecated_factory_releases_dropped_contexts(
     federated_source: ScriptedSource,
 ) -> None:
     source = federated_source.source
-    subscribers = source._subscribers  # pyright: ignore[reportPrivateUsage]
-    before = len(subscribers)
+    before = _subscription_count(source)
     kept = _deprecated_context(source, SSL.VERIFY_PEER)
     dropped = [weakref.ref(_deprecated_context(source, SSL.VERIFY_PEER)) for _ in range(10)]
     replacement = leaf(INTERMEDIATE, [OWN_ID])
@@ -324,7 +328,7 @@ def test_deprecated_factory_releases_dropped_contexts(
 
     # (dropped contexts still alive, subscriptions added): only the kept one remains.
     alive = sum(ref() is not None for ref in dropped)
-    assert (alive, len(subscribers) - before) == (0, 1)
+    assert (alive, _subscription_count(source) - before) == (0, 1)
     presented = SSL.Connection(kept, None).get_certificate()
     assert presented is not None
     assert presented.to_cryptography() == replacement.cert
