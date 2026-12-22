@@ -2,25 +2,16 @@
 
 [![CI](https://github.com/HewlettPackard/py-spiffe/actions/workflows/build.yaml/badge.svg?branch=main)](https://github.com/HewlettPackard/py-spiffe/actions/workflows/build.yaml?branch=main)
 
-`py-spiffe` is a Python library designed to provide support for [SPIFFE](https://spiffe.io). The library is
-structured into two main packages:
+Python packages for [SPIFFE](https://spiffe.io) workload identity: a
+[Workload API](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md) client,
+[X.509-SVID](https://github.com/spiffe/spiffe/blob/main/standards/X509-SVID.md) and
+[JWT-SVID](https://github.com/spiffe/spiffe/blob/main/standards/JWT-SVID.md) handling, and experimental mutual TLS
+(mTLS) support.
 
-### [spiffe](spiffe/README.md)
-
-[![PyPI spiffe](https://badge.fury.io/py/spiffe.svg)](https://pypi.org/project/spiffe/)
-
-The `spiffe` package is the core of the `py-spiffe` library. It provides
-functionality for managing SPIFFE identities, including a Workload API client and automatic handling of X.509 and
-JWT SVIDs. This package simplifies working with SPIFFE identities by automating SVID fetching and renewal.
-
-### [spiffe-tls](spiffe-tls/README.md) (experimental)
-
-[![PyPI spiffe-tls](https://badge.fury.io/py/spiffe-tls.svg)](https://pypi.org/project/spiffe-tls/)
-
-The `spiffe-tls` package, still in its experimental stages, is designed to enhance Python applications with TLS
-utilities that simplify the integration of SPIFFE authentication. Its primary objective is to ease the process of
-incorporating SPIFFE identities into TLS contexts. To achieve this, it offers a set of utility functions that allow for
-the creation of TLS listeners and connections, leveraging the [pyOpenSSL](https://pypi.org/project/pyOpenSSL/) library.
+| Package | What it does | |
+| --- | --- | --- |
+| [`spiffe`](spiffe/README.md) | Fetches X.509-SVIDs, JWT-SVIDs and trust bundles from the Workload API, follows X.509-SVID and bundle rotation, and validates JWT-SVIDs | [![PyPI spiffe](https://badge.fury.io/py/spiffe.svg)](https://pypi.org/project/spiffe/) |
+| [`spiffe-tls`](spiffe-tls/README.md) (experimental) | TLS and mTLS with SPIFFE identities, built on [pyOpenSSL](https://pypi.org/project/pyOpenSSL/) | [![PyPI spiffe-tls](https://badge.fury.io/py/spiffe-tls.svg)](https://pypi.org/project/spiffe-tls/) |
 
 ## Installation
 
