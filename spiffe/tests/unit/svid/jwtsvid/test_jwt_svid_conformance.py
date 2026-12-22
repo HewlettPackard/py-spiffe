@@ -36,8 +36,8 @@ from spiffe.errors import ArgumentError
 from spiffe.svid.errors import JwtSvidError
 from testutils.utils import run_with_time_limit
 
-CORPUS_TAG = "v0.4.0"
-CORPUS_COMMIT = "816c4fd451464093804c00353be26ced46090afe"
+CORPUS_TAG = "v0.5.0"
+CORPUS_COMMIT = "e627b1bc31ef7cb9d0b07becff1aa1d74dad31a5"
 MANIFEST_PATH = Path(__file__).parent / "conformance" / "jwt-svid.json"
 MANIFEST_SHA256 = "fd305364865dc5b302430c45dbcdf4b302b2b2b21d28e5d006e09960c75e5b1d"
 SETUP_CASE_ID = "V-JSVID-001"
