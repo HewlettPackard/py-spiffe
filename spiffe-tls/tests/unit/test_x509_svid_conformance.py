@@ -49,6 +49,7 @@ from spiffe.utils.errors import X509CertificateError
 from spiffetls import ListenOptions, _context_generation, _peer_verification, dial, listen
 from spiffetls.errors import TLSConnectionError
 from spiffetls.mode import ServerTlsMode
+from testutils.utils import run_with_time_limit
 
 from peer_harness import (
     ScriptedSource,
@@ -60,13 +61,16 @@ from peer_harness import (
 )
 from peer_pki import Leaf, authority, leaf
 
-CORPUS_TAG = "v0.3.0"
-CORPUS_COMMIT = "20d27ddf0da04d16345288e107237023247ecddc"
+CORPUS_TAG = "v0.4.0"
+CORPUS_COMMIT = "816c4fd451464093804c00353be26ced46090afe"
 MANIFEST_PATH = Path(__file__).parent / "conformance" / "x509-svid.json"
 MANIFEST_SHA256 = "2cd3782e562637a5bdc5bccfdbaf4cf88bd19d936e53cbc41e55f86d38c70f7e"
 SETUP_CASE_ID = "V-XSVID-001"
 OPERATIONS = {"validate_svid"}
 _TIMEOUT = 10.0
+# For a whole handshake. It is above the sum of the network waits, so it ends only a hang
+# that they don't bound, such as one in the SDK's verification.
+_HANDSHAKE_TIMEOUT = 45.0
 
 # Verify the vendored manifest before any case is collected, so a drifted copy
 # fails the run instead of running different cases.
@@ -245,7 +249,8 @@ Role = Callable[[X509Source, Leaf], str]
 
 def _run(role: Role, case: dict[str, Any]) -> str:
     with _source(case) as source, _observed_verification() as seen:
-        outcome = role(source, _presented(case))
+        presented = _presented(case)
+        outcome = run_with_time_limit(lambda: role(source, presented), _HANDSHAKE_TIMEOUT)
     if outcome == "reject":
         assert seen.rejected_the_certificate(), (
             f"refused without a verdict on the certificate, raised: {seen.raised!r}"
