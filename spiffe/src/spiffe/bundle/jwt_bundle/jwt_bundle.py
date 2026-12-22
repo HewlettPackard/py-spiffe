@@ -23,20 +23,37 @@ import threading
 from json import JSONDecodeError
 from jwt.api_jwk import PyJWKSet
 from jwt.exceptions import InvalidKeyError, PyJWKSetError
-from typing import Dict, Union, Optional
-from cryptography.hazmat.primitives.asymmetric import ec, rsa, dsa, ed25519, ed448
+from typing import TYPE_CHECKING, Dict, Union, Optional, get_args
+from cryptography.hazmat.primitives.asymmetric import ec, rsa, ed25519, ed448
+from cryptography.hazmat.primitives.asymmetric.types import PublicKeyTypes
 
 from spiffe.spiffe_id.spiffe_id import TrustDomain
 from spiffe.bundle.jwt_bundle.errors import JwtBundleError, ParseJWTBundleError
 from spiffe.errors import ArgumentError
 
-_PUBLIC_KEY_TYPES = Union[
-    dsa.DSAPublicKey,
-    rsa.RSAPublicKey,
-    ec.EllipticCurvePublicKey,
-    ed25519.Ed25519PublicKey,
-    ed448.Ed448PublicKey,
-]
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric import dsa
+
+    _PUBLIC_KEY_TYPES = Union[
+        dsa.DSAPublicKey,
+        rsa.RSAPublicKey,
+        ec.EllipticCurvePublicKey,
+        ed25519.Ed25519PublicKey,
+        ed448.Ed448PublicKey,
+    ]
+else:
+    # cryptography 51 warns when `dsa.DSAPublicKey` is accessed. Take the same
+    # class from `PublicKeyTypes`, so `get_type_hints` still sees it.
+    _DSA_TYPES = [t for t in get_args(PublicKeyTypes) if t.__name__ == "DSAPublicKey"]
+    _PUBLIC_KEY_TYPES = Union[
+        (
+            *_DSA_TYPES,
+            rsa.RSAPublicKey,
+            ec.EllipticCurvePublicKey,
+            ed25519.Ed25519PublicKey,
+            ed448.Ed448PublicKey,
+        )
+    ]
 
 
 class JwtBundle(object):

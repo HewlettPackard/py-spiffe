@@ -29,6 +29,9 @@
   still run its `svid_picker`, or finish calling subscribers, after
   `close()` returns. An error that arrives after closure is logged as a
   warning and no longer changes what the getters report.
+- **JWT bundles:** `import spiffe` no longer emits
+  `CryptographyDeprecationWarning` for DSA with `cryptography` 51.
+  DSA public keys are still accepted as JWT authorities.
 
 ### Deprecated
 - **Workload API:** Calling `JwtSource.fetch_svid` or `fetch_svids` on a

@@ -14,8 +14,12 @@ License for the specific language governing permissions and limitations
 under the License.
 """
 
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
-from typing import Dict
+from typing import Dict, Optional, get_args, get_type_hints
 from pytest_mock import MockerFixture
 from cryptography.hazmat.primitives.asymmetric import rsa, ec
 from cryptography.hazmat.backends import default_backend
@@ -229,3 +233,40 @@ def test_parse_does_not_treat_pyjwt_empty_set_error_as_empty_bundle(
         str(exception.value)
         == 'Error parsing JWT bundle: "bundle_bytes" does not represent a valid jwks'
     )
+
+
+def test_import_emits_no_cryptography_deprecation_warning() -> None:
+    # A new interpreter, so that spiffe isn't already imported. Without the source
+    # directory, it could import the repository's `spiffe/` as a namespace package.
+    source_dir = Path(__file__).parents[4] / 'src'
+    code = (
+        'import sys, warnings\n'
+        'sys.path.insert(0, sys.argv[1])\n'
+        'from cryptography.utils import CryptographyDeprecationWarning\n'
+        'warnings.simplefilter("error", CryptographyDeprecationWarning)\n'
+        'import spiffe\n'
+        'spiffe.JwtBundle\n'
+    )
+
+    result = subprocess.run(
+        [sys.executable, '-c', code, str(source_dir)], capture_output=True, text=True
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_public_key_type_hints_resolve_at_runtime() -> None:
+    init_hints = get_type_hints(JwtBundle.__init__)
+    property_getter = JwtBundle.__dict__['jwt_authorities'].fget
+
+    key_types = get_args(_PUBLIC_KEY_TYPES)
+    assert sorted(key_type.__name__ for key_type in key_types) == [
+        'DSAPublicKey',
+        'Ed25519PublicKey',
+        'Ed448PublicKey',
+        'EllipticCurvePublicKey',
+        'RSAPublicKey',
+    ]
+    assert init_hints['jwt_authorities'] == Dict[str, _PUBLIC_KEY_TYPES]
+    assert get_type_hints(property_getter)['return'] == Dict[str, _PUBLIC_KEY_TYPES]
+    assert get_type_hints(JwtBundle.get_jwt_authority)['return'] == Optional[_PUBLIC_KEY_TYPES]
