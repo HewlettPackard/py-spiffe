@@ -25,6 +25,8 @@ from jwt import PyJWTError
 from typing import Dict, Iterator, Mapping, Set, Union
 from spiffe.errors import ArgumentError
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.types import PublicKeyTypes
 from spiffe.spiffe_id.spiffe_id import SpiffeId, SpiffeIdError
 from spiffe.bundle.jwt_bundle.jwt_bundle import JwtBundle
 from spiffe.bundle.jwt_bundle.errors import AuthorityNotFoundError
@@ -33,6 +35,9 @@ from spiffe.svid.errors import InvalidTokenError
 
 # The JWS compact serialization, with segments in base64url as RFC 7515 section 2 defines it.
 _COMPACT_JWS = re.compile(rb'[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*')
+
+# The curve that RFC 7518 section 3.4 requires for each ECDSA algorithm.
+_ECDSA_CURVES = {'ES256': ec.SECP256R1, 'ES384': ec.SECP384R1, 'ES512': ec.SECP521R1}
 
 
 @contextmanager
@@ -56,6 +61,46 @@ def _check_segments(token: Union[str, bytes]) -> None:
     data = token.encode() if isinstance(token, str) else token
     if not _COMPACT_JWS.fullmatch(data):
         raise InvalidTokenError('token must have three base64url segments without padding')
+
+
+def _check_crit(header: Mapping[str, object]) -> None:
+    """Rejects a 'crit' that isn't a non-empty array, or names an extension that is unsupported or
+    missing from the header. Only 'b64' is supported, and it may be repeated.
+
+    See RFC 7515 section 4.1.11, which leaves some of these cases to the recipient.
+
+    PyJWT makes this check from 2.12.0. Call it right after reading the header, as PyJWT does,
+    so that the same defect is reported with every version.
+    """
+    if 'crit' not in header:
+        return
+    crit = header['crit']
+    if not isinstance(crit, list) or not crit:
+        raise InvalidTokenError('header crit must be a non-empty array')
+    if any(name != 'b64' for name in crit):
+        raise InvalidTokenError('header crit has an unsupported extension')
+    if 'b64' not in header:
+        raise InvalidTokenError('header crit has an extension that is not in the header')
+
+
+def _check_payload_encoding(header: Mapping[str, object]) -> None:
+    """Rejects a critical 'b64' set to false, which RFC 7797 section 7 forbids in a JWT.
+
+    PyJWT ignores 'b64' before 2.4.0, and later versions reject this in jwt.decode at the latest.
+    Call it right before that, so that a token with another defect in the header is reported for
+    that one.
+    """
+    if 'crit' in header and header.get('b64') is False:
+        raise InvalidTokenError('header b64 cannot be false')
+
+
+def _check_curve(alg: str, key: PublicKeyTypes) -> None:
+    """Rejects a key that is not on the curve of an ECDSA algorithm. PyJWT does so from 2.11.0."""
+    curve = _ECDSA_CURVES.get(alg)
+    if curve is None:
+        return
+    if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, curve):
+        raise InvalidTokenError(f'the key of the authority does not fit the algorithm {alg}')
 
 
 def _parse_subject(claims: Mapping[str, object]) -> SpiffeId:
@@ -154,15 +199,18 @@ class JwtSvid(object):
             MissingClaimError: If a required claim ('exp', 'aud', 'sub') is missing or empty.
             InvalidClaimError: If 'exp' or 'aud' has an invalid value or expected_audience is not a subset of audience_claim.
             TokenExpiredError: If token is expired.
-            InvalidTokenError: If the token is malformed in another way, such as an invalid serialization, base64url encoding, JSON or 'kid'.
+            InvalidTokenError: If the token is malformed in another way, such as an invalid serialization, base64url encoding, JSON or 'kid',
+                or if its 'crit' header isn't a non-empty array, or names an extension that is unsupported or missing from the header.
         """
         if not token:
             raise ArgumentError('token cannot be empty')
         try:
             with _runtime_errors_as_invalid_token():
                 header_params = jwt.get_unverified_header(token)
+            _check_crit(header_params)
             validator = JwtSvidValidator()
             validator.validate_header(header_params)
+            _check_payload_encoding(header_params)
             with _runtime_errors_as_invalid_token():
                 claims = jwt.decode(token, options={'verify_signature': False})
             validator.validate_claims(claims, audience)
@@ -200,9 +248,11 @@ class JwtSvid(object):
                             when the 'aud' claim has none of the audiences provided as parameter.
             ArgumentError:     If the token is empty or jwt_bundle is None.
             AuthorityNotFoundError: If the authority cannot be found in the bundle using the value from the 'kid' header.
-            InvalidTokenError: In case token is malformed, or when the trust domain of the
-                                SPIFFE ID from the 'sub' claim does not match the trust domain of the supplied
-                                jwt_bundle.
+            InvalidTokenError: In case token is malformed, when its 'crit' header isn't a non-empty array, or names
+                                an extension that is unsupported or missing from the header, when the authority
+                                is not a key on the curve of the token's ES256, ES384 or ES512 algorithm, or when
+                                the trust domain of the SPIFFE ID from the 'sub' claim does not match the trust
+                                domain of the supplied jwt_bundle.
         """
         if not token:
             raise ArgumentError('token cannot be empty')
@@ -219,6 +269,7 @@ class JwtSvid(object):
         try:
             with _runtime_errors_as_invalid_token():
                 header_params = jwt.get_unverified_header(token)
+            _check_crit(header_params)
             validator = JwtSvidValidator()
             validator.validate_header(header_params)
             alg = header_params.get('alg')
@@ -228,6 +279,8 @@ class JwtSvid(object):
             signing_key = jwt_bundle.get_jwt_authority(key_id)
             if not signing_key:
                 raise AuthorityNotFoundError(key_id if key_id else '')
+            _check_payload_encoding(header_params)
+            _check_curve(alg, signing_key)
 
             public_key_pem = signing_key.public_bytes(
                 encoding=serialization.Encoding.PEM,
