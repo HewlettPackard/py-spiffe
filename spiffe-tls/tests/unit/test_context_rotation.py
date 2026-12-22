@@ -465,6 +465,24 @@ def test_failed_listen_leaves_no_subscription(scripted: ScriptedSource) -> None:
     assert _subscription_count(scripted.source) == before
 
 
+def test_adapter_interrupted_right_after_subscribing_unsubscribes(
+    scripted: ScriptedSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscribe = scripted.source.subscribe_for_updates
+
+    def interrupted(callback: Callable[[], None]) -> None:
+        subscribe(callback)
+        raise KeyboardInterrupt
+
+    before = _subscription_count(scripted.source)
+    monkeypatch.setattr(scripted.source, "subscribe_for_updates", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        SpiffeSSLContext(scripted.source)
+
+    assert _subscription_count(scripted.source) == before
+
+
 def test_closed_listener_is_not_kept_alive_by_the_source(scripted: ScriptedSource) -> None:
     server = listen("127.0.0.1:0", scripted.source)
     reference = weakref.ref(server)
