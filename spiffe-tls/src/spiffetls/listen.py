@@ -126,17 +126,17 @@ def listen(
     def new_context() -> SSL.Context:
         return build_context(SSL.TLS_SERVER_METHOD, x509_source, authorize_fn, verify_mode)
 
+    sock: Optional[socket.socket] = None
+
     def create() -> TLSListener:
+        nonlocal sock
         ssl_context = new_context()
 
-        sock = None
         try:
             sock = socket.socket(options.socket_family, options.socket_type)
             sock.bind((host, int(port)))
             sock.listen(options.backlog)
         except socket.error as err:
-            if sock:
-                sock.close()
             raise ListenError(host, port, err) from err
 
         listener = TLSListener(ssl_context, sock, follower.stop)
@@ -151,7 +151,17 @@ def listen(
         listener.set_context(new_context())
 
     follower = FollowSource(x509_source, follow)
-    return follower.start(create)
+    try:
+        return follower.start(create)
+    except BaseException:
+        # The caller gets no listener to close, so the socket is closed here, without
+        # letting an error from close replace the original one.
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        raise
 
 
 def _parse_address(address: str) -> Tuple[str, int]:

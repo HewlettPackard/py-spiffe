@@ -31,12 +31,14 @@ import os
 import socket
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any, Callable, Iterator, List, Optional, Type
 
 import pytest
 from OpenSSL import SSL
 
 from spiffetls import TLSConnection, TLSListener, dial, listen
+from spiffetls.errors import ListenError
 
 from peer_harness import (
     ScriptedSource,
@@ -648,6 +650,128 @@ def test_listener_close_error_after_a_clean_block_is_raised(
             pass
 
     _assert_released(listener, scripted)
+
+
+# --- failed listen ---------------------------------------------------------------
+
+
+def _record_sockets(monkeypatch: pytest.MonkeyPatch) -> List[socket.socket]:
+    """Records every socket created from now on, which also keeps it from being collected."""
+    created: List[socket.socket] = []
+
+    class Recorded(socket.socket):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            created.append(self)
+
+    monkeypatch.setattr(socket, "socket", Recorded)
+    return created
+
+
+def _raises(error: BaseException) -> Callable[..., None]:
+    def fail(*_: object) -> None:
+        raise error
+
+    return fail
+
+
+def test_listen_on_an_invalid_port_releases_its_resources(
+    scripted: ScriptedSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _subscribers(scripted)
+    sockets = _record_sockets(monkeypatch)
+
+    # bind() raises OverflowError, which isn't an OSError.
+    with pytest.raises(OverflowError, match="port must be 0-65535"):
+        listen("127.0.0.1:65536", scripted.source)
+
+    assert [sock.fileno() for sock in sockets] == [-1]
+    assert _subscribers(scripted) == before
+
+
+@BODY_ERRORS
+@pytest.mark.parametrize(
+    ("owner", "method"),
+    [(TLSListener, "__init__"), (SSL.Connection, "set_accept_state")],
+    ids=["construction", "set_accept_state"],
+)
+def test_listen_that_fails_after_binding_releases_its_resources(
+    scripted: ScriptedSource,
+    monkeypatch: pytest.MonkeyPatch,
+    owner: type,
+    method: str,
+    error_type: Type[BaseException],
+) -> None:
+    error = error_type("setup failed")
+    before = _subscribers(scripted)
+    sockets = _record_sockets(monkeypatch)
+    monkeypatch.setattr(owner, method, _raises(error))
+
+    with pytest.raises(error_type) as excinfo:
+        listen("127.0.0.1:0", scripted.source)
+
+    assert excinfo.value is error
+    assert [sock.fileno() for sock in sockets] == [-1]
+    assert _subscribers(scripted) == before
+
+
+def test_listen_interrupted_right_after_subscribing_unsubscribes(
+    scripted: ScriptedSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    interruption = KeyboardInterrupt()
+    subscribe = scripted.source.subscribe_for_updates
+
+    def interrupted(callback: Callable[[], None]) -> None:
+        subscribe(callback)
+        raise interruption
+
+    before = _subscribers(scripted)
+    sockets = _record_sockets(monkeypatch)
+    monkeypatch.setattr(scripted.source, "subscribe_for_updates", interrupted)
+
+    with pytest.raises(KeyboardInterrupt) as excinfo:
+        listen("127.0.0.1:0", scripted.source)
+
+    assert excinfo.value is interruption
+    assert sockets == []
+    assert _subscribers(scripted) == before
+
+
+def test_listen_interrupted_once_the_listener_exists_releases_its_resources(
+    scripted: ScriptedSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    interruption = KeyboardInterrupt()
+    before = _subscribers(scripted)
+    sockets = _record_sockets(monkeypatch)
+    # Taking the weak reference is the first step after the listener is created.
+    monkeypatch.setattr(
+        "spiffetls._context_generation.weakref", SimpleNamespace(ref=_raises(interruption))
+    )
+
+    with pytest.raises(KeyboardInterrupt) as excinfo:
+        listen("127.0.0.1:0", scripted.source)
+
+    assert excinfo.value is interruption
+    assert [sock.fileno() for sock in sockets] == [-1]
+    assert _subscribers(scripted) == before
+
+
+def test_listen_close_error_does_not_replace_the_setup_error(
+    scripted: ScriptedSource,
+    monkeypatch: pytest.MonkeyPatch,
+    failing_close: Callable[[], None],
+) -> None:
+    before = _subscribers(scripted)
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        port = taken.getsockname()[1]
+        failing_close()
+        sockets = _record_sockets(monkeypatch)
+        with pytest.raises(ListenError) as excinfo:
+            listen(f"127.0.0.1:{port}", scripted.source)
+
+    assert excinfo.value.__cause__ is excinfo.value.original_error
+    assert [sock.fileno() for sock in sockets] == [-1]
+    assert _subscribers(scripted) == before
 
 
 # --- accepted connections --------------------------------------------------------

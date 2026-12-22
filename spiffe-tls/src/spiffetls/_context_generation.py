@@ -176,17 +176,19 @@ class FollowSource(Generic[T]):
     def start(self, create: Callable[[], T]) -> T:
         """Subscribes to the source, then returns create()'s endpoint.
 
-        create runs with the lock held. If it raises, the subscription is removed.
+        create runs with the lock held. If start raises, the subscription is removed.
         """
-        with self._lock:
-            self._source.subscribe_for_updates(self._on_update)
-            try:
+        try:
+            with self._lock:
+                self._source.subscribe_for_updates(self._on_update)
                 endpoint = create()
-            except BaseException:
-                self._source.unsubscribe_for_updates(self._on_update)
-                raise
-            self._endpoint = weakref.ref(endpoint)
-        return endpoint
+                self._endpoint = weakref.ref(endpoint)
+            return endpoint
+        except BaseException:
+            # An interruption can arrive before or after the callback is registered.
+            # Unsubscribing one that isn't registered does nothing.
+            self._source.unsubscribe_for_updates(self._on_update)
+            raise
 
     def stop(self) -> None:
         """Ends the subscription: an update that arrives later doesn't refresh the endpoint.
