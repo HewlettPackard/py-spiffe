@@ -144,8 +144,9 @@ class FollowSource(Generic[T]):
     build can never replace a newer one.
 
     The subscription does not keep the endpoint alive and removes itself once the
-    endpoint is gone. If refresh fails, the endpoint keeps the context it has: peers
-    are still authenticated against the source's current state on every handshake.
+    endpoint is gone; stop() ends it earlier. If refresh fails, the endpoint keeps the
+    context it has: peers are still authenticated against the source's current state on
+    every handshake.
 
     The outcome of a refresh is logged, and on_refreshed is called, only after the
     lock is released. A log handler may use the endpoint, for example to send the
@@ -163,6 +164,9 @@ class FollowSource(Generic[T]):
         self._on_refreshed = on_refreshed
         self._lock = threading.Lock()
         self._endpoint: Optional["weakref.ReferenceType[T]"] = None
+        self._stopped = False
+        self._unsubscribing = False
+        self._unsubscribed = False
 
     @property
     def lock(self) -> threading.Lock:
@@ -184,12 +188,31 @@ class FollowSource(Generic[T]):
             self._endpoint = weakref.ref(endpoint)
         return endpoint
 
+    def stop(self) -> None:
+        """Ends the subscription: an update that arrives later doesn't refresh the endpoint.
+
+        Doesn't take the lock, so it doesn't wait for a refresh that is already running.
+        """
+        # Set as well, because the source may already be about to call _on_update.
+        self._stopped = True
+        if self._unsubscribing or self._unsubscribed:
+            # A signal handler may call this while its thread is unsubscribing. The
+            # source's lock isn't reentrant, so unsubscribing again could deadlock.
+            return
+        try:
+            self._unsubscribing = True
+            self._source.unsubscribe_for_updates(self._on_update)
+            self._unsubscribed = True
+        finally:
+            # If it was interrupted, the next call tries again.
+            self._unsubscribing = False
+
     def _on_update(self) -> None:
         error: Optional[Exception] = None
         with self._lock:
             if self._endpoint is None:
                 return
-            endpoint = self._endpoint()
+            endpoint = None if self._stopped else self._endpoint()
             if endpoint is None:
                 self._source.unsubscribe_for_updates(self._on_update)
                 return
