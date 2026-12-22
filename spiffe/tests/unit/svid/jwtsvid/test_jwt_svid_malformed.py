@@ -30,6 +30,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, padding
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 from spiffe.bundle.jwt_bundle.errors import AuthorityNotFoundError
 from spiffe.bundle.jwt_bundle.jwt_bundle import JwtBundle
@@ -90,6 +91,20 @@ def _sign(
 
 def _token(claims: Dict[str, object], header: Dict[str, object] = HEADER) -> str:
     return '.'.join(_sign(claims, header))
+
+
+def _ec_token(claims: Dict[str, object], alg: str, key: ec.EllipticCurvePrivateKey) -> str:
+    """Returns a token signed with the hash of the algorithm, also if the key is on another curve."""
+    header_segment, payload_segment, _ = _sign(claims, {**HEADER, 'alg': alg})
+    hash_algorithm = {
+        'ES256': hashes.SHA256(),
+        'ES384': hashes.SHA384(),
+        'ES512': hashes.SHA512(),
+    }[alg]
+    der = key.sign(f'{header_segment}.{payload_segment}'.encode(), ec.ECDSA(hash_algorithm))
+    size = (key.curve.key_size + 7) // 8
+    signature = b''.join(number.to_bytes(size, 'big') for number in decode_dss_signature(der))
+    return f'{header_segment}.{payload_segment}.{_encode(signature)}'
 
 
 def _without(claim: str) -> Dict[str, object]:
@@ -320,6 +335,136 @@ def test_parse_and_validate_rejects_alg_for_another_key_type(alg: str) -> None:
 
     with pytest.raises(InvalidTokenError):
         JwtSvid.parse_and_validate(token, bundle, AUDIENCE)
+
+
+UNSUPPORTED_CRIT = [
+    pytest.param({'crit': ['x'], 'x': 1}, id='unknown extension'),
+    pytest.param({'crit': ['x']}, id='unknown extension absent from the header'),
+    pytest.param({'crit': ['b64', 'x'], 'b64': True, 'x': 1}, id='b64 and unknown extension'),
+    pytest.param({'crit': ['b64']}, id='b64 absent from the header'),
+    pytest.param({'crit': ['alg']}, id='registered name'),
+    pytest.param({'crit': None}, id='null'),
+    pytest.param({'crit': []}, id='empty array'),
+    pytest.param({'crit': 'b64', 'b64': True}, id='string'),
+    pytest.param({'crit': {'b64': True}, 'b64': True}, id='object'),
+    pytest.param({'crit': [1]}, id='number in array'),
+    pytest.param({'crit': [['b64']], 'b64': True}, id='nested array'),
+]
+UNENCODED_PAYLOAD = {'crit': ['b64'], 'b64': False}
+
+
+def _detached_token(header: Dict[str, object]) -> str:
+    """Returns a token without a payload, the only kind that PyJWT 2.13.0 and later read if 'b64' is false."""
+    return '.'.join(
+        _sign(CLAIMS, {**HEADER, **header, **UNENCODED_PAYLOAD}, edit_payload=lambda _: '')
+    )
+
+
+@pytest.mark.parametrize(
+    'crit', [*UNSUPPORTED_CRIT, pytest.param(UNENCODED_PAYLOAD, id='b64 false')]
+)
+def test_rejects_unsupported_crit(crit: Dict[str, object]) -> None:
+    token = _token(CLAIMS, {**HEADER, **crit})
+
+    with pytest.raises(InvalidTokenError):
+        JwtSvid.parse_insecure(token, AUDIENCE)
+    with pytest.raises(InvalidTokenError):
+        JwtSvid.parse_and_validate(token, JWT_BUNDLE, AUDIENCE)
+
+
+@pytest.mark.parametrize(
+    'crit',
+    [
+        pytest.param({'crit': ['b64'], 'b64': True}, id='b64 true'),
+        # Unusual, but PyJWT accepts them and they don't change the encoding.
+        pytest.param({'crit': ['b64', 'b64'], 'b64': True}, id='repeated b64'),
+        pytest.param({'crit': ['b64'], 'b64': None}, id='null b64'),
+    ],
+)
+def test_accepts_crit_with_default_payload_encoding(crit: Dict[str, object]) -> None:
+    token = _token(CLAIMS, {**HEADER, **crit})
+
+    assert JwtSvid.parse_insecure(token, AUDIENCE).token == token
+    assert JwtSvid.parse_and_validate(token, JWT_BUNDLE, AUDIENCE).token == token
+
+
+@pytest.mark.parametrize(
+    'claims, header',
+    [
+        pytest.param(CLAIMS, {'alg': 'HS256'}, id='unsupported alg'),
+        pytest.param(CLAIMS, {'alg': ''}, id='empty alg'),
+        pytest.param(CLAIMS, {'typ': 'other'}, id='unsupported typ'),
+        pytest.param(CLAIMS, {'kid': 'unknown'}, id='unknown authority'),
+        pytest.param({**CLAIMS, 'exp': 1}, {}, id='expired'),
+        pytest.param({**CLAIMS, 'aud': ['other']}, {}, id='other aud'),
+        pytest.param({**CLAIMS, 'sub': 'https://test.com'}, {}, id='invalid sub'),
+    ],
+)
+def test_unsupported_crit_takes_precedence_over_other_defect(
+    claims: Dict[str, object], header: Dict[str, object]
+) -> None:
+    token = _token(claims, {**HEADER, **header, 'crit': ['x'], 'x': 1})
+
+    with pytest.raises(InvalidTokenError):
+        JwtSvid.parse_insecure(token, AUDIENCE)
+    with pytest.raises(InvalidTokenError):
+        JwtSvid.parse_and_validate(token, JWT_BUNDLE, AUDIENCE)
+
+
+@pytest.mark.parametrize(
+    'header, error',
+    [
+        pytest.param({'alg': 'HS256'}, InvalidAlgorithmError, id='unsupported alg'),
+        pytest.param({'typ': 'other'}, InvalidTypeError, id='unsupported typ'),
+    ],
+)
+def test_other_header_defect_takes_precedence_over_unencoded_payload(
+    header: Dict[str, object], error: Type[PySpiffeError]
+) -> None:
+    token = _detached_token(header)
+
+    with pytest.raises(error):
+        JwtSvid.parse_insecure(token, AUDIENCE)
+    with pytest.raises(error):
+        JwtSvid.parse_and_validate(token, JWT_BUNDLE, AUDIENCE)
+
+
+def test_unknown_authority_takes_precedence_over_unencoded_payload() -> None:
+    token = _detached_token({'kid': 'unknown'})
+
+    with pytest.raises(AuthorityNotFoundError):
+        JwtSvid.parse_and_validate(token, JWT_BUNDLE, AUDIENCE)
+
+
+def test_unencoded_payload_takes_precedence_over_claims() -> None:
+    token = _token({**CLAIMS, 'exp': 1}, {**HEADER, **UNENCODED_PAYLOAD})
+
+    with pytest.raises(InvalidTokenError):
+        JwtSvid.parse_insecure(token, AUDIENCE)
+
+
+@pytest.mark.parametrize(
+    'curve',
+    [ec.SECP256R1(), ec.SECP384R1(), ec.SECP521R1(), ec.SECP256K1()],
+    ids=lambda curve: curve.name,
+)
+@pytest.mark.parametrize(
+    'alg, alg_curve', [('ES256', 'secp256r1'), ('ES384', 'secp384r1'), ('ES512', 'secp521r1')]
+)
+def test_parse_and_validate_requires_key_on_the_curve_of_alg(
+    alg: str, alg_curve: str, curve: ec.EllipticCurve
+) -> None:
+    key = ec.generate_private_key(curve)
+    bundle = JwtBundle(TEST_TRUST_DOMAIN, {TEST_KEY_ID: key.public_key()})
+    token = _ec_token(CLAIMS, alg, key)
+
+    # Without a key, there is no curve to check.
+    assert JwtSvid.parse_insecure(token, AUDIENCE).token == token
+    if curve.name == alg_curve:
+        assert JwtSvid.parse_and_validate(token, bundle, AUDIENCE).token == token
+    else:
+        with pytest.raises(InvalidTokenError):
+            JwtSvid.parse_and_validate(token, bundle, AUDIENCE)
 
 
 def test_parse_and_validate_invalid_audience_argument_is_not_a_token_error() -> None:

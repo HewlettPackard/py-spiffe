@@ -49,6 +49,15 @@
   `KeyError`, `TypeError` or another runtime exception, for example
   `parse_and_validate` when `exp` was missing, `null` or an array. They
   now raise the errors they document, `InvalidTokenError` in that case.
+- **JWT-SVID:** `JwtSvid` now makes two checks with every supported
+  PyJWT version. `parse_and_validate` and `parse_insecure` raise
+  `InvalidTokenError` for a token whose `crit` header isn't a non-empty
+  array, or names an extension that is unsupported or missing from the
+  header, which they accepted with PyJWT before 2.12.0.
+  `parse_and_validate` also raises it for an `ES256`, `ES384` or `ES512`
+  token when the key in the bundle is on another curve, which it accepted
+  with PyJWT before 2.11.0. In both cases, `parse_and_validate` still
+  required a valid signature by a key in the bundle.
 
 ### Deprecated
 - **Workload API:** Calling `JwtSource.fetch_svid` or `fetch_svids` on a
