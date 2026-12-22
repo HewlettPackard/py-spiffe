@@ -20,8 +20,9 @@ the [spiffe](https://pypi.org/project/spiffe/) package.
 
 ### Server Setup
 
-This snippet creates an mTLS listener that accepts only the given client SPIFFE ID. It leaves out the accept loop
-that serves connections.
+This snippet creates an mTLS listener and accepts one connection, only from the given client SPIFFE ID. It leaves out
+the accept loop, reading from and writing to the connection, and error handling: `do_handshake()` runs the TLS handshake
+and raises `OpenSSL.SSL.Error` if the client is rejected.
 
 ```python
 # Create a TLS server with SPIFFE-based MTLS
@@ -35,12 +36,15 @@ with X509Source(timeout_in_seconds=30) as x509_source:
         tls_mode=ServerTlsMode.MTLS,
         authorize_fn=authorize_id(SpiffeId("spiffe://example.org/client-service")),
     )
-    listener = listen("localhost:8443", x509_source, options)
-    try:
-        ...  # accept and serve connections
-    finally:
-        listener.close()
+    with listen("localhost:8443", x509_source, options) as listener:
+        conn, _ = listener.accept()
+        with conn:
+            conn.do_handshake()
+            ...  # serve the authenticated connection
 ```
+
+Leaving the `with` block closes the listener and ends its subscription to the `X509Source`. Connections it accepted stay
+open, so each needs its own `with` block or `close()`.
 
 ### Client Connection
 
@@ -57,17 +61,18 @@ from spiffetls import dial
 from spiffetls.tlsconfig.authorize import authorize_id
 
 with X509Source(timeout_in_seconds=30) as x509_source:
-    conn = dial(
+    with dial(
         "localhost:8443",
         x509_source,
         authorize_fn=authorize_id(SpiffeId("spiffe://example.org/server")),
         timeout=10.0,
-    )
-    try:
+    ) as conn:
         ...  # use the connection
-    finally:
-        conn.close()
 ```
+
+`dial` and `accept()` return a `TLSConnection`. Leaving its `with` block closes it. If the block didn't raise, the exit
+first tries to send TLS `close_notify`, without blocking. After an exception it sends none, so a truncated exchange
+doesn't look complete to the peer. Calling `close()` yourself never sends it.
 
 ### Using with Standard HTTP Libraries
 

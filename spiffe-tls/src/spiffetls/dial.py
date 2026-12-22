@@ -25,6 +25,7 @@ from OpenSSL import SSL, crypto
 
 from spiffe.workloadapi.x509_source import X509Source
 from spiffetls._context_generation import build_context
+from spiffetls.connection import TLSConnection
 from spiffetls.errors import DialTimeoutError, TLSConnectionError
 from spiffetls.mode import ClientTlsMode
 
@@ -46,7 +47,7 @@ def dial(
     authorize_fn: Optional[Callable[[crypto.X509], bool]] = None,
     *,
     timeout: Optional[float] = None,
-) -> SSL.Connection:
+) -> TLSConnection:
     """
     Establishes a secure TLS connection to a server at the specified address.
 
@@ -66,6 +67,8 @@ def dial(
     Without `timeout`, a process-wide default set with `socket.setdefaulttimeout()` makes the
     handshake fail with `TLSConnectionError`. Pass `timeout`, which takes precedence over it.
 
+    Use the returned connection in a `with` block, which closes it. Otherwise call its `close()`.
+
     Args:
         address (str): Target server address in 'host:port' format.
         tls_mode(ClientTlsMode, optional): Client-side TLS mode. Defaults to ClientTlsMode.TLS.
@@ -79,7 +82,8 @@ def dial(
         platform honors. Defaults to None, which sets no limit.
 
     Returns:
-        SSL.Connection: A secured connection to the server.
+        TLSConnection: A secured connection to the server, an `OpenSSL.SSL.Connection` that works
+        with `with`.
 
     Raises:
         DialTimeoutError: If `timeout` expired. It's a `TimeoutError`, not a `ConnectionError`.
@@ -120,7 +124,7 @@ def dial(
 
     sock = socket.socket()
     try:
-        conn = SSL.Connection(ssl_context, sock)
+        conn = TLSConnection(ssl_context, sock)
 
         try:
             if deadline is None:

@@ -23,6 +23,7 @@ from OpenSSL import SSL, crypto
 
 from spiffe.workloadapi.x509_source import X509Source
 from spiffetls._context_generation import FollowSource, build_context
+from spiffetls.connection import TLSListener
 from spiffetls.errors import ListenError
 from spiffetls.mode import ServerTlsMode
 
@@ -64,7 +65,7 @@ class ListenOptions:
 
 def listen(
     address: str, x509_source: X509Source, options: Optional[ListenOptions] = None
-) -> SSL.Connection:
+) -> TLSListener:
     """
     Creates a TLS listening socket bound to the specified address.
 
@@ -74,7 +75,11 @@ def listen(
         options (ListenOptions, optional): Optional configuration options for the server. Defaults to None.
 
     Returns:
-        SSL.Connection: A configured SSL connection wrapped around a listening socket.
+        TLSListener: A listening `OpenSSL.SSL.Connection` that works with `with`. Its `accept()`
+        returns `TLSConnection`s.
+
+    Use the returned listener in a `with` block, which closes it. Otherwise call its `close()`.
+    Closing it also ends its subscription to the X.509 source.
 
     This function sets up a server socket to listen for incoming TLS connections based on the provided X.509 source.
     The returned listener follows the source: after every update, accept() uses a new context
@@ -121,7 +126,7 @@ def listen(
     def new_context() -> SSL.Context:
         return build_context(SSL.TLS_SERVER_METHOD, x509_source, authorize_fn, verify_mode)
 
-    def create() -> SSL.Connection:
+    def create() -> TLSListener:
         ssl_context = new_context()
 
         sock = None
@@ -134,15 +139,15 @@ def listen(
                 sock.close()
             raise ListenError(host, port, err) from err
 
-        ssl_connection = SSL.Connection(ssl_context, sock)
-        ssl_connection.set_accept_state()
-        return ssl_connection
+        listener = TLSListener(ssl_context, sock, follower.stop)
+        listener.set_accept_state()
+        return listener
 
     # Every source update builds a complete new context. accept() creates each
     # connection from the context the listener holds at that moment, so connections
     # get the old context or the new one, never one that is being modified. The
     # listener subscribes before its first context is built, so no update is missed.
-    def follow(listener: SSL.Connection) -> None:
+    def follow(listener: TLSListener) -> None:
         listener.set_context(new_context())
 
     follower = FollowSource(x509_source, follow)
