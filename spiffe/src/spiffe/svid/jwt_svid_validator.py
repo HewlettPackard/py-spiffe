@@ -19,6 +19,7 @@ This module manages the validations of JWT tokens.
 """
 
 import datetime
+import math
 from typing import Dict, Set
 
 from spiffe.errors import ArgumentError
@@ -115,8 +116,10 @@ class JwtSvidValidator(object):
             raise InvalidClaimError("exp claim must be a numeric value")
         try:
             numeric_exp = float(exp_value)
-        except (TypeError, ValueError):
+        except (OverflowError, TypeError, ValueError):
             raise InvalidClaimError("exp claim must be a numeric value")
+        if not math.isfinite(numeric_exp):
+            raise InvalidClaimError("exp claim must be a finite number")
         self._validate_exp(numeric_exp)
 
         aud_claim = payload.get('aud')
@@ -125,7 +128,12 @@ class JwtSvidValidator(object):
         elif isinstance(aud_claim, str):
             aud_set = {aud_claim}
         elif isinstance(aud_claim, (list, set, tuple)):
-            aud_set = set(aud_claim)
+            try:
+                aud_set = set(aud_claim)
+            except TypeError:
+                raise InvalidClaimError(
+                    "aud claim must be a string or list/set/tuple of strings"
+                )
         else:
             raise InvalidClaimError("aud claim must be a string or list/set/tuple of strings")
         self._validate_aud(aud_set, expected_audience)

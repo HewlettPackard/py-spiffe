@@ -38,6 +38,17 @@
 - **JWT bundles:** `import spiffe` no longer emits
   `CryptographyDeprecationWarning` for DSA with `cryptography` 51.
   DSA public keys are still accepted as JWT authorities.
+- **JWT-SVID:** `JwtSvid.parse_and_validate` and
+  `JwtSvid.parse_insecure` now raise `InvalidTokenError` for an
+  otherwise valid token that has characters outside base64url in a
+  segment, such as `=` padding, `+`, `/` or whitespace, or more than
+  three segments. Previously they accepted many of these tokens.
+  Fetching or validating such a token through `WorkloadApiClient` now
+  raises `FetchJwtSvidError` or `ValidateJwtSvidError`.
+- **JWT-SVID:** A malformed token could make these two methods raise
+  `KeyError`, `TypeError` or another runtime exception, for example
+  `parse_and_validate` when `exp` was missing, `null` or an array. They
+  now raise the errors they document, `InvalidTokenError` in that case.
 
 ### Deprecated
 - **Workload API:** Calling `JwtSource.fetch_svid` or `fetch_svids` on a
