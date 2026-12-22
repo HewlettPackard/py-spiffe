@@ -1,13 +1,11 @@
 # `spiffe-tls` package (experimental)
 
-## Overview
+TLS and mutual TLS (mTLS) with [SPIFFE](https://spiffe.io) identities, built on
+[pyOpenSSL](https://pypi.org/project/pyOpenSSL/). The
+[X.509-SVID](https://github.com/spiffe/spiffe/blob/main/standards/X509-SVID.md) and trust bundles come from an
+`X509Source` of the [`spiffe`](https://pypi.org/project/spiffe/) package, which keeps them current as they rotate.
 
-The `spiffe-tls` package, part of the [py-spiffe library](https://github.com/HewlettPackard/py-spiffe), streamlines the
-establishment of secure TLS connections using [SPIFFE](https://spiffe.io) certificates. Powered
-by  [pyOpenSSL](https://pypi.org/project/pyOpenSSL/), it provides straightforward utilities for configuring TLS clients
-and servers. Currently experimental, `spiffe-tls` facilitates the seamless integration of SPIFFE for the automatic
-management of X.509 certificates and CA trust bundles via `X509Source` from
-the [spiffe](https://pypi.org/project/spiffe/) package.
+The package is experimental and part of [py-spiffe](https://github.com/HewlettPackard/py-spiffe).
 
 ## Key Features
 

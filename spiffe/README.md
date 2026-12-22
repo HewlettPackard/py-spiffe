@@ -1,22 +1,16 @@
 # `spiffe` package
 
-## Overview
+Python client for the [SPIFFE](https://spiffe.io)
+[Workload API](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md). It fetches a workload's
+[X.509-SVIDs](https://github.com/spiffe/spiffe/blob/main/standards/X509-SVID.md),
+[JWT-SVIDs](https://github.com/spiffe/spiffe/blob/main/standards/JWT-SVID.md) and trust bundles from an agent such as
+[SPIRE](https://github.com/spiffe/spire), and validates JWT-SVIDs received from other workloads.
 
-The `spiffe` package, part of the [py-spiffe library](https://github.com/HewlettPackard/py-spiffe),
-provides [SPIFFE](https://spiffe.io) support and essential
-tools for interacting with
-the [SPIFFE Workload API](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md). It simplifies
-the management and validation of SPIFFE identities,
-supporting [X509-SVIDs](https://github.com/spiffe/spiffe/blob/main/standards/X509-SVID.md), [JWT-SVIDs](https://github.com/spiffe/spiffe/blob/main/standards/JWT-SVID.md),
-and X.509 CA and JWKS Bundles.
+`X509Source` keeps the workload's X.509-SVID and the X.509 bundles current as they rotate. `JwtSource` does the same for
+the JWT bundles and fetches a JWT-SVID each time you ask for one.
 
-# Features
-
-- Automatic Management of SPIFFE Identities: Streamlines fetching, renewing, and validation of X.509 and JWT SVIDs.
-- Seamless Integration with SPIFFE Workload API: Facilitates communication with [SPIRE](https://github.com/spiffe/spire)
-  or other SPIFFE Workload API compliant systems.
-- Continuous Update Handling: Automatically receives and applies updates for SVIDs and bundles, ensuring your
-  application always uses valid certificates.
+For TLS connections, use the experimental [`spiffe-tls`](https://pypi.org/project/spiffe-tls/) package, which builds on
+this one. Both are part of [py-spiffe](https://github.com/HewlettPackard/py-spiffe).
 
 ## Prerequisites
 
