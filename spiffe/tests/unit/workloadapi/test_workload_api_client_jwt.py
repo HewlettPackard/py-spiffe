@@ -36,6 +36,7 @@ from spiffe.workloadapi.workload_api_client import (
 from spiffe.spiffe_id.spiffe_id import TrustDomain
 from spiffe.spiffe_id.spiffe_id import SpiffeId
 from spiffe.errors import ArgumentError
+from spiffe.svid.errors import InvalidTokenError
 from spiffe.workloadapi.errors import (
     FetchJwtSvidError,
     ValidateJwtSvidError,
@@ -417,6 +418,19 @@ def test_fetch_jwt_svid_wrong_token(mocker: MockerFixture, client: WorkloadApiCl
         client.fetch_jwt_svid(audience=TEST_AUDIENCE)
 
     assert str(exception.value) == 'Error fetching JWT SVID: Missing required claim: sub'
+
+
+def test_fetch_jwt_svid_padded_token(client: WorkloadApiClient) -> None:
+    client._spiffe_workload_api_stub.FetchJWTSVID = unary_rpc(
+        workload_pb2.JWTSVIDResponse(
+            svids=[workload_pb2.JWTSVID(svid=generate_test_jwt_token() + '==')]
+        )
+    )
+
+    with pytest.raises(FetchJwtSvidError) as exception:
+        client.fetch_jwt_svid(audience=TEST_AUDIENCE)
+
+    assert isinstance(exception.value.__cause__, InvalidTokenError)
 
 
 def test_fetch_jwt_svid_no_token_returned(

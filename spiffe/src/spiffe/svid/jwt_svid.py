@@ -18,9 +18,11 @@ under the License.
 This module manages JWT SVID objects.
 """
 
+import re
 import jwt
+from contextlib import contextmanager
 from jwt import PyJWTError
-from typing import Dict, Set, Union
+from typing import Dict, Iterator, Mapping, Set, Union
 from spiffe.errors import ArgumentError
 from cryptography.hazmat.primitives import serialization
 from spiffe.spiffe_id.spiffe_id import SpiffeId, SpiffeIdError
@@ -28,6 +30,41 @@ from spiffe.bundle.jwt_bundle.jwt_bundle import JwtBundle
 from spiffe.bundle.jwt_bundle.errors import AuthorityNotFoundError
 from spiffe.svid.jwt_svid_validator import JwtSvidValidator
 from spiffe.svid.errors import InvalidTokenError
+
+# The JWS compact serialization, with segments in base64url as RFC 7515 section 2 defines it.
+_COMPACT_JWS = re.compile(rb'[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*')
+
+
+@contextmanager
+def _runtime_errors_as_invalid_token() -> Iterator[None]:
+    """Raises InvalidTokenError for the runtime exceptions PyJWT lets escape on a malformed token.
+
+    They come from claims of the wrong type, lone surrogates and deeply nested JSON and, in
+    older PyJWT versions, from an 'alg' that doesn't fit the type of the key.
+    """
+    try:
+        yield
+    except (AttributeError, OverflowError, RecursionError, TypeError, ValueError) as err:
+        raise InvalidTokenError(f'token is malformed: {err}') from err
+
+
+def _check_segments(token: Union[str, bytes]) -> None:
+    """Rejects what PyJWT's lenient base64 decoding accepts beyond base64url.
+
+    Call it after every other check, so that a token with another defect is reported for that one.
+    """
+    data = token.encode() if isinstance(token, str) else token
+    if not _COMPACT_JWS.fullmatch(data):
+        raise InvalidTokenError('token must have three base64url segments without padding')
+
+
+def _parse_subject(claims: Mapping[str, object]) -> SpiffeId:
+    sub_claim = claims.get('sub')
+    if not sub_claim:
+        raise InvalidTokenError('JWT token must contain a non-empty \'sub\' claim')
+    if not isinstance(sub_claim, str):
+        raise SpiffeIdError('\'sub\' claim must be a string')
+    return SpiffeId(sub_claim)
 
 
 class JwtSvid(object):
@@ -110,26 +147,27 @@ class JwtSvid(object):
             from 'exp' claim.
 
         Raises:
-            ArgumentError: When the token is blank or cannot be parsed, or in case header is not specified or in case expected_audience is empty or
-                if the SPIFFE ID in the 'sub' claim doesn't comply with the SPIFFE standard.
+            ArgumentError: If the token or the audience is empty, or the header has no 'alg'.
+            SpiffeIdError: If the 'sub' claim is not a valid SPIFFE ID.
             InvalidAlgorithmError: In case specified 'alg' is not supported as specified by the SPIFFE standard.
-            InvalidTypeError: If 'typ' is present in header but is not set to 'JWT' or 'JOSE'.
-            InvalidClaimError: If a required claim ('exp', 'aud', 'sub') is not present in payload or expected_audience is not a subset of audience_claim.
+            InvalidTypeError: If 'typ' is present in header and not empty, but is not set to 'JWT' or 'JOSE'.
+            MissingClaimError: If a required claim ('exp', 'aud', 'sub') is missing or empty.
+            InvalidClaimError: If 'exp' or 'aud' has an invalid value or expected_audience is not a subset of audience_claim.
             TokenExpiredError: If token is expired.
-            InvalidTokenError: If token is malformed and fails to decode.
+            InvalidTokenError: If the token is malformed in another way, such as an invalid serialization, base64url encoding, JSON or 'kid'.
         """
         if not token:
             raise ArgumentError('token cannot be empty')
         try:
-            header_params = jwt.get_unverified_header(token)
+            with _runtime_errors_as_invalid_token():
+                header_params = jwt.get_unverified_header(token)
             validator = JwtSvidValidator()
             validator.validate_header(header_params)
-            claims = jwt.decode(token, options={'verify_signature': False})
+            with _runtime_errors_as_invalid_token():
+                claims = jwt.decode(token, options={'verify_signature': False})
             validator.validate_claims(claims, audience)
-            sub_claim = claims.get('sub')
-            if not sub_claim:
-                raise InvalidTokenError('JWT token must contain a non-empty \'sub\' claim')
-            spiffe_id = SpiffeId(sub_claim)
+            spiffe_id = _parse_subject(claims)
+            _check_segments(token)
             return JwtSvid(spiffe_id, claims['aud'], claims['exp'], claims, token, hint=hint)
         except PyJWTError as err:
             raise InvalidTokenError(str(err)) from err
@@ -159,10 +197,10 @@ class JwtSvid(object):
             JwtSvidError:   When the token expired or the expiration claim is missing,
                             when the algorithm is not supported, when the header 'kid' is missing,
                             when the signature cannot be verified, or
-                            when the 'aud' claim has an audience that is not in the audience list provided as parameter.
+                            when the 'aud' claim has none of the audiences provided as parameter.
             ArgumentError:     If the token is empty or jwt_bundle is None.
             AuthorityNotFoundError: If the authority cannot be found in the bundle using the value from the 'kid' header.
-            InvalidTokenError: In case token is malformed and fails to decode, or when the trust domain of the
+            InvalidTokenError: In case token is malformed, or when the trust domain of the
                                 SPIFFE ID from the 'sub' claim does not match the trust domain of the supplied
                                 jwt_bundle.
         """
@@ -171,8 +209,16 @@ class JwtSvid(object):
 
         if not jwt_bundle:
             raise ArgumentError('jwt_bundle cannot be empty')
+
+        # Iterate audience here, so that an error from the caller's argument isn't reported as
+        # a malformed token.
+        expected_audience = (
+            audience if audience is None or isinstance(audience, str) else list(audience)
+        )
+
         try:
-            header_params = jwt.get_unverified_header(token)
+            with _runtime_errors_as_invalid_token():
+                header_params = jwt.get_unverified_header(token)
             validator = JwtSvidValidator()
             validator.validate_header(header_params)
             alg = header_params.get('alg')
@@ -188,23 +234,22 @@ class JwtSvid(object):
                 format=serialization.PublicFormat.SubjectPublicKeyInfo,
             ).decode('UTF-8')
 
-            claims = jwt.decode(
-                token,
-                algorithms=[alg],
-                key=public_key_pem,
-                audience=audience,
-                options={
-                    'verify_signature': True,
-                    'verify_aud': True,
-                    'verify_exp': True,
-                    'verify_iat': False,
-                },
-            )
+            with _runtime_errors_as_invalid_token():
+                claims = jwt.decode(
+                    token,
+                    algorithms=[alg],
+                    key=public_key_pem,
+                    audience=expected_audience,
+                    options={
+                        'require': ['aud', 'exp'],
+                        'verify_signature': True,
+                        'verify_aud': True,
+                        'verify_exp': True,
+                        'verify_iat': False,
+                    },
+                )
 
-            sub_claim = claims.get('sub')
-            if not sub_claim:
-                raise InvalidTokenError('JWT token must contain a non-empty \'sub\' claim')
-            spiffe_id = SpiffeId(sub_claim)
+            spiffe_id = _parse_subject(claims)
 
             if spiffe_id.trust_domain != jwt_bundle.trust_domain:
                 raise InvalidTokenError(
@@ -212,6 +257,7 @@ class JwtSvid(object):
                     f"the trust domain '{jwt_bundle.trust_domain}' of the supplied JwtBundle"
                 )
 
+            _check_segments(token)
             return JwtSvid(spiffe_id, claims['aud'], claims['exp'], claims, token)
         except PyJWTError as err:
             raise InvalidTokenError(str(err)) from err
