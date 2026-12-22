@@ -310,6 +310,9 @@ class JwtSource:
         with self._lock:
             self._client_cancel_handler = cancel_handler
             should_cancel = self._closed or self._stream_cancelled
+            if should_cancel:
+                # Claimed here, so that _cancel_stream doesn't cancel it again.
+                self._stream_cancelled = True
 
         if should_cancel:
             try:
@@ -373,10 +376,16 @@ class JwtSource:
         with self._lock:
             if self._closed:
                 return
+            # Hold what this update replaces until the lock is released: dropping the last
+            # reference can run a finalizer, which may read this source.
+            # Unset before the first update, so read __dict__: a missing attribute would call
+            # a subclass's __getattr__ with the lock held.
+            replaced_bundle_set = self.__dict__.get('_jwt_bundle_set')
             self._jwt_bundle_set = jwt_bundle_set
             # Read without _subscribers_lock: the tuple never changes, and unsubscribe holds
             # that lock while it runs __eq__, which may be waiting for _lock.
             subscribers = self._subscribers
+        del replaced_bundle_set
 
         # Signal that the JwtSource has been successfully initialized
         self._initialization_event.set()

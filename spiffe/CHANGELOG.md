@@ -29,6 +29,12 @@
   still run its `svid_picker`, or finish calling subscribers, after
   `close()` returns. An error that arrives after closure is logged as a
   warning and no longer changes what the getters report.
+- **Workload API:** An update to `X509Source` or `JwtSource` could
+  deadlock if it released the last reference to the previous SVID or
+  bundles and a finalizer (`__del__` or a `weakref` callback) then read
+  the source. The source stopped updating, and later reads and
+  `close()` blocked. Replaced objects are now released outside the
+  source's lock.
 - **JWT bundles:** `import spiffe` no longer emits
   `CryptographyDeprecationWarning` for DSA with `cryptography` 51.
   DSA public keys are still accepted as JWT authorities.
