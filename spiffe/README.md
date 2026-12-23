@@ -12,6 +12,14 @@ the JWT bundles and fetches a JWT-SVID each time you ask for one.
 For TLS connections, use the experimental [`spiffe-tls`](https://pypi.org/project/spiffe-tls/) package, which builds on
 this one. Both are part of [py-spiffe](https://github.com/HewlettPackard/py-spiffe).
 
+## Installation
+
+```bash
+pip install spiffe
+```
+
+Requires Python 3.10 or later.
+
 ## Prerequisites
 
 - A running instance of [SPIRE](https://github.com/spiffe/spire) or another SPIFFE Workload API implementation.
@@ -23,67 +31,11 @@ The address needs a scheme. Only `unix:` addresses (Unix domain sockets) are sup
 
 ## Usage
 
-Below are examples demonstrating the core functionalities of the `spiffe` package.
-
-### WorkloadApiClient
-
-```python
-from spiffe import WorkloadApiClient
-
-# Fetch X.509 and JWT SVIDs
-with WorkloadApiClient(default_timeout=5.0) as client:
-    x509_svid = client.fetch_x509_svid()
-    print(f'SPIFFE ID: {x509_svid.spiffe_id}')
-
-    jwt_svid = client.fetch_jwt_svid(audience={"test"})
-    print(f'SPIFFE ID: {jwt_svid.spiffe_id}')
-```
-
-`default_timeout` is the deadline in seconds for each blocking call. Without it,
-a call waits indefinitely if the Workload API doesn't answer. A per-call
-`timeout` overrides it:
-
-```python
-from spiffe import WorkloadApiClient
-
-with WorkloadApiClient(default_timeout=5.0) as client:
-    jwt_svid = client.fetch_jwt_svid(audience={"test"}, timeout=1.0)
-```
-
-Deadline expiry is reported as the SPIFFE-specific error for the call, such as
-`FetchJwtSvidError`. Timeouts do not apply to long-lived streaming methods.
-
-When a workload is entitled to more than one identity, the Workload API may
-attach an operator-defined `hint` (for example `internal` or `external`) to each
-SVID. The hint is exposed on `X509Svid` and `JwtSvid`, and is an empty string
-when not set:
-
-```python
-from spiffe import WorkloadApiClient
-
-with WorkloadApiClient(default_timeout=5.0) as client:
-    svids = client.fetch_x509_svids()
-    external = next((s for s in svids if s.hint == "external"), None)
-```
-
-The hint is metadata that the local Workload API attaches to the workload's own
-SVIDs. It is not part of the certificate or token, is not authenticated, and is
-never sent to peers, so it must not be used to authorize a peer. SVIDs obtained by
-validating a peer's token (`JwtSvid.parse_and_validate()`,
-`WorkloadApiClient.validate_jwt_svid()`) always have an empty hint.
-
-Handling a missing or unexpected hint is the workload's responsibility. Servers
-must keep non-empty hints unique. If a response nevertheless contains more than
-one SVID with the same hint, the client keeps only the first one, as the SPIFFE
-Workload API specification recommends. The trust bundles of skipped X.509-SVIDs
-are still added to the X.509 context. SVIDs without a hint are never dropped.
-
 ### X509Source
 
 ```python
 from spiffe import X509Source
 
-# Automatically manage X.509 SVIDs and CA bundles
 with X509Source(timeout_in_seconds=30) as source:
     x509_svid = source.get_x509_context().default_svid
     print(f'SPIFFE ID: {x509_svid.spiffe_id}')
@@ -102,16 +54,13 @@ The `X509SourceError` doesn't tell those causes apart. `WorkloadApiClient.fetch_
 its `FetchX509SvidError` includes the gRPC status, for example `PERMISSION_DENIED` for a workload that isn't registered.
 `JwtSource` starts the same way and raises `JwtSourceError`.
 
-When the workload receives more than one X.509-SVID, pass an `svid_picker` to
-choose which one the source uses, for example by `hint`. The picker is called with
-all SVIDs on every Workload API update, not only at startup, and the chosen SVID
-is what the source (and `spiffe-tls`) serves.
+When the workload receives more than one X.509-SVID, pass an `svid_picker` to choose the one that the source, and
+`spiffe-tls`, use, for example by its `hint`. The source calls it with all SVIDs on every Workload API update, not only
+at startup.
 
-If the picker raises, the source fails closed: it is closed permanently and does
-not recover when a later update would match again. This applies to any update, so
-renaming or removing the expected hint at runtime takes the source (and any TLS
-context built on it) out of service until the process creates a new source. Raise
-a descriptive error when no SVID matches:
+If the picker raises, the source closes permanently, and a later update doesn't reopen it. Renaming or removing the
+expected hint at runtime therefore takes the source, and any TLS context built on it, out of service until the process
+creates a new source. Raise a descriptive error when no SVID matches:
 
 ```python
 from spiffe import X509Source
@@ -131,19 +80,118 @@ with X509Source(timeout_in_seconds=30, svid_picker=pick_internal) as source:
 
 ### JwtSource
 
+Each `fetch_svid` call requests a new JWT-SVID from the agent. Send its `token` to the service named in the audience:
+
 ```python
 from spiffe import JwtSource
 
-# Manage and validate JWT SVIDs and JWKS bundles
 with JwtSource(timeout_in_seconds=30) as source:
-    jwt_svid = source.fetch_svid(audience={'test'}, timeout=5.0)
+    jwt_svid = source.fetch_svid(audience={'https://api.example.org'}, timeout=5.0)
     print(f'SPIFFE ID: {jwt_svid.spiffe_id}')
     print(f'Expires at (Unix time): {jwt_svid.expiry}')
 ```
 
+#### Validate a token you receive
+
+Validation shows which SPIFFE ID a token was issued to, not that this ID may call you, so check both:
+
+```python
+from getpass import getpass
+
+from spiffe import JwtSource, JwtSvid, SpiffeId
+from spiffe.errors import PySpiffeError
+
+
+def authorize_caller(token: str, audience: str, allowed: SpiffeId, source: JwtSource) -> None:
+    """Raises PermissionError unless token is valid for audience and its SPIFFE ID is allowed."""
+    # Outside the try block: a closed source raises JwtSourceError, which isn't a bad token.
+    bundle = source.get_bundle_for_trust_domain(allowed.trust_domain)
+    if bundle is None:
+        raise PermissionError(f'no JWT bundle for {allowed.trust_domain}')
+
+    # Authenticate: check the signature, the audience and the validity times.
+    try:
+        caller = JwtSvid.parse_and_validate(token, bundle, {audience})
+    except PySpiffeError as err:
+        raise PermissionError(f'invalid JWT-SVID: {err}') from err
+
+    # Authorize: a valid token can come from any workload in the trust domain.
+    if caller.spiffe_id != allowed:
+        raise PermissionError(f'{caller.spiffe_id} is not allowed')
+
+
+allowed = SpiffeId('spiffe://example.org/frontend')
+
+# Open one source when the service starts, and close it when the service stops.
+with JwtSource(timeout_in_seconds=30) as source:
+    # In a service, the bearer token of each request. Don't print or log it.
+    token = getpass('JWT-SVID: ')
+    try:
+        authorize_caller(token, 'https://api.example.org', allowed, source)
+        print('Accepted')
+    except PermissionError as err:
+        print(f'Rejected: {err}')
+```
+
+`authorize_caller` raises `PermissionError` for a rejected token. Any other exception, such as the `JwtSourceError` of a
+closed source, means that the service can't validate tokens, so answer with a server error. `spiffe` 0.4.2 and earlier
+can also raise others, such as `KeyError`, for some malformed tokens.
+
+To accept several SPIFFE IDs, call it for each one and reject the token only if every call does. They can be in
+different trust domains, because each call uses the bundle of its own ID. The source also holds the bundles of the trust
+domains your workload is federated with, so their IDs need no other code.
+
+Accept tokens only over TLS: whoever holds one can use it until it expires.
+
+The bundles are in memory, so validating a token doesn't call the agent. While the agent is unreachable, the source
+keeps the last bundles: it rejects tokens signed with a newer key, and still trusts a key removed since.
+
+`WorkloadApiClient.validate_jwt_svid` asks the agent to validate the token instead. Use it if you validate tokens too
+rarely to keep a source open. It calls the agent for each token, and raises `ValidateJwtSvidError` both for a bad token
+and for an unreachable agent. Authorize the SPIFFE ID it returns in the same way.
+
+`JwtSvid.parse_insecure` doesn't check the signature, so don't use it to accept a caller.
+
+### WorkloadApiClient
+
+`WorkloadApiClient` calls the Workload API directly and keeps nothing current:
+
+```python
+from spiffe import WorkloadApiClient
+
+with WorkloadApiClient(default_timeout=5.0) as client:
+    x509_svid = client.fetch_x509_svid()
+    print(f'SPIFFE ID: {x509_svid.spiffe_id}')
+
+    jwt_svid = client.fetch_jwt_svid(audience={'https://api.example.org'}, timeout=1.0)
+    print(f'SPIFFE ID: {jwt_svid.spiffe_id}')
+```
+
+`default_timeout` is the deadline in seconds for each blocking call, and a call's own `timeout` overrides it. Without
+either, a call waits indefinitely if the Workload API doesn't answer. When the deadline passes, the call raises its own
+error, such as `FetchJwtSvidError`. The streaming methods have no deadline.
+
+When a workload has more than one identity, the Workload API may attach an operator-defined `hint`, such as `internal`
+or `external`, to each SVID. `X509Svid` and `JwtSvid` expose it, as an empty string when it isn't set:
+
+```python
+from spiffe import WorkloadApiClient
+
+with WorkloadApiClient(default_timeout=5.0) as client:
+    svids = client.fetch_x509_svids()
+    external = next((s for s in svids if s.hint == 'external'), None)
+```
+
+Your code has to handle a missing or unexpected hint. The hint isn't part of the certificate or token, isn't
+authenticated and is never sent to peers, so don't use it to authorize a peer. A `JwtSvid` returned by
+`JwtSvid.parse_and_validate` or `WorkloadApiClient.validate_jwt_svid` always has an empty one.
+
+If several SVIDs in a response have the same hint, the client keeps only the first, as the Workload API specification
+recommends. The trust bundles of the skipped X.509-SVIDs are still added to the X.509 context. SVIDs without a hint are
+never dropped.
+
 ## Contributing
 
-We welcome contributions to the `spiffe` package! Please see
-our [contribution guidelines](https://github.com/HewlettPackard/py-spiffe/blob/main/CONTRIBUTING.md) for more
-details. For feedback and issues, please submit them through
-the [GitHub issue tracker](https://github.com/HewlettPackard/py-spiffe/issues).
+See the [contribution guidelines](https://github.com/HewlettPackard/py-spiffe/blob/main/CONTRIBUTING.md), and report
+problems in the [issue tracker](https://github.com/HewlettPackard/py-spiffe/issues). The
+[CHANGELOG](https://github.com/HewlettPackard/py-spiffe/blob/main/spiffe/CHANGELOG.md) lists the changes in each release.

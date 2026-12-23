@@ -223,12 +223,22 @@ class JwtSource:
         )
 
     def get_bundle_for_trust_domain(self, trust_domain: TrustDomain) -> Optional[JwtBundle]:
-        """Returns the JWT bundle for the given trust domain.
+        """Returns the JWT bundle for the given trust domain, or None if the source has none.
+
+        The source holds the bundles in the last Workload API update: that of the workload's trust domain and
+        those of the trust domains it is federated with. Reading one doesn't call the Workload API. While the
+        Workload API is unreachable, the source keeps the last bundles.
 
         The bundle is the source's own, not a copy. JwtBundle has no public method that changes it.
 
+        Args:
+            trust_domain: The trust domain of the bundle. To validate a token, use that of the SPIFFE ID you accept.
+
+        Returns:
+            The JwtBundle, or None if the last update had no bundle for the trust domain.
+
         Raises:
-            JwtSourceError: In case this JWT Source is closed.
+            JwtSourceError: If the source is closed, by close() or after an unretryable Workload API error.
         """
         with self._lock:
             if self._error is not None:

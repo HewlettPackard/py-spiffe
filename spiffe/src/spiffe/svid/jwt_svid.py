@@ -179,12 +179,15 @@ class JwtSvid(object):
 
     @classmethod
     def parse_insecure(cls, token: str, audience: Set[str], *, hint: str = '') -> 'JwtSvid':
-        """Parses and validates a JWT-SVID token and returns an instance of a JwtSvid with a SPIFFE ID parsed from the 'sub', audience from 'aud',
-        and expiry from 'exp' claim. The JWT-SVID signature is not verified.
+        """Parses a JWT-SVID without verifying its signature, and returns it as a JwtSvid.
+
+        It checks the header, the expiry, the audience and the SPIFFE ID in the 'sub' claim. Anyone can forge a
+        token that passes, so don't use it to accept a token from another workload: use parse_and_validate.
 
         Args:
-            token: A token as a string that is parsed and validated.
-            audience: Audience is a set of strings used to validate the 'aud' claim.
+            token: The encoded token.
+            audience: The expected audiences. The token's 'aud' claim must contain all of them, while
+                parse_and_validate requires only one.
             hint: Optional hint to attach to the parsed SVID, as provided by the Workload API.
 
         Returns:
@@ -197,7 +200,7 @@ class JwtSvid(object):
             InvalidAlgorithmError: In case specified 'alg' is not supported as specified by the SPIFFE standard.
             InvalidTypeError: If 'typ' is present in header and not empty, but is not set to 'JWT' or 'JOSE'.
             MissingClaimError: If a required claim ('exp', 'aud', 'sub') is missing or empty.
-            InvalidClaimError: If 'exp' or 'aud' has an invalid value or expected_audience is not a subset of audience_claim.
+            InvalidClaimError: If 'exp' or 'aud' has an invalid value or 'aud' lacks one of the expected audiences.
             TokenExpiredError: If token is expired.
             InvalidTokenError: If the token is malformed in another way, such as an invalid serialization, base64url encoding, JSON or 'kid',
                 or if its 'crit' header isn't a non-empty array, or names an extension that is unsupported or missing from the header.
@@ -224,35 +227,40 @@ class JwtSvid(object):
     def parse_and_validate(
         cls, token: str, jwt_bundle: JwtBundle, audience: Set[str]
     ) -> 'JwtSvid':
-        """Parses and validates a JWT-SVID token and returns an instance of JwtSvid.
+        """Validates a JWT-SVID received from another workload, and returns it as a JwtSvid.
 
-        The JWT-SVID signature is verified using the supplied JWT bundle.
-        The bundle's trust domain must equal the trust domain of the SPIFFE ID in
-        the token's 'sub' claim. Callers validating federated tokens should select
-        the matching bundle (for example via JwtBundleSet.get_bundle_for_trust_domain)
-        before calling this method.
+        It checks the signature against the bundle, the expiry, the 'nbf' claim if present, the audience, and that
+        the SPIFFE ID in the 'sub' claim is in the bundle's trust domain.
+
+        A valid token shows which SPIFFE ID it was issued to, not that this ID is allowed to call you. The caller
+        has to compare the spiffe_id of the result with the IDs it accepts.
+
+        Choose the bundle by the trust domain of the SPIFFE ID you accept, for example with
+        JwtSource.get_bundle_for_trust_domain, and not by the token, which isn't verified yet.
 
         Args:
-            token: A token as a string that is parsed and validated.
-            jwt_bundle: JwtBundle for the subject's trust domain; used to verify the signature.
-            audience: A set of strings used to validate the 'aud' claim.
+            token: The encoded token.
+            jwt_bundle: The JWT bundle of the trust domain to accept the token from.
+            audience: The expected audiences. The token's 'aud' claim must contain at least one of them, while
+                parse_insecure requires all.
 
         Returns:
             An instance of JwtSvid with a SPIFFE ID parsed from the 'sub', audience from 'aud', and expiry
             from 'exp' claim.
 
         Raises:
-            JwtSvidError:   When the token expired or the expiration claim is missing,
-                            when the algorithm is not supported, when the header 'kid' is missing,
-                            when the signature cannot be verified, or
-                            when the 'aud' claim has none of the audiences provided as parameter.
-            ArgumentError:     If the token is empty or jwt_bundle is None.
-            AuthorityNotFoundError: If the authority cannot be found in the bundle using the value from the 'kid' header.
-            InvalidTokenError: In case token is malformed, when its 'crit' header isn't a non-empty array, or names
-                                an extension that is unsupported or missing from the header, when the authority
-                                is not a key on the curve of the token's ES256, ES384 or ES512 algorithm, or when
-                                the trust domain of the SPIFFE ID from the 'sub' claim does not match the trust
-                                domain of the supplied jwt_bundle.
+            PySpiffeError: The common base of the errors below. AuthorityNotFoundError and ArgumentError are not
+                JwtSvidErrors, so catching only JwtSvidError misses some bad tokens.
+            InvalidTokenError: If the token is malformed or expired, 'nbf' is in the future, a required claim or
+                the 'alg' or 'kid' header is missing, the signature is invalid, the 'aud' claim has none of the
+                expected audiences, or 'sub' is not a SPIFFE ID in the trust domain of jwt_bundle. Also if the
+                'crit' header isn't a non-empty array, or names an extension that is unsupported or missing from
+                the header, or if the authority is not a key on the curve of the token's ES256, ES384 or ES512
+                algorithm.
+            InvalidAlgorithmError: If the 'alg' header is not an algorithm that the SPIFFE standard supports.
+            InvalidTypeError: If the 'typ' header is present and not empty, but is not 'JWT' or 'JOSE'.
+            AuthorityNotFoundError: If the bundle has no authority for the 'kid' header.
+            ArgumentError: If the token is empty or jwt_bundle is None.
         """
         if not token:
             raise ArgumentError('token cannot be empty')

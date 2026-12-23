@@ -15,6 +15,12 @@
   at once, even with a timeout, when the Workload API socket file
   doesn't exist. The documentation said that they wait while the agent
   is unreachable.
+- **Documentation:** The README shows how to validate a JWT-SVID
+  received from another workload and authorize its SPIFFE ID.
+  `JwtSvid.parse_and_validate` now documents that an unknown `kid`
+  raises `AuthorityNotFoundError` and an empty token `ArgumentError`,
+  which aren't `JwtSvidError`s. Catch `PySpiffeError` around the call to
+  reject every bad token.
 
 ### Fixed
 - **JWT bundles:** `JwtBundle.parse` now accepts an empty `keys`
