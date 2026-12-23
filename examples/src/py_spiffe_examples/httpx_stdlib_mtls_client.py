@@ -16,7 +16,11 @@ under the License.
 Manual stdlib TLS smoke test using httpx and SpiffeSSLContext.
 
 Validates certificate rotation and Workload API reconnection behavior
-with Python's ssl.SSLContext integration.
+with SpiffeSSLContext.
+
+It accepts any SPIFFE ID from a trusted domain and doesn't check the hostname, because
+SpiffeSSLContext takes no authorize_fn. To require an exact SPIFFE ID, use spiffetls.dial with
+authorize_id, as mtls_smoke_client.py does.
 """
 
 from __future__ import annotations
@@ -93,6 +97,8 @@ def main() -> None:
 
     try:
         x509_source = X509Source(timeout_in_seconds=args.source_timeout)
+        # Accepts any SPIFFE ID from a trusted domain. Use dial() with authorize_fn to require
+        # an exact one.
         ssl_context = SpiffeSSLContext(x509_source)
         assert isinstance(ssl_context, ssl.SSLContext)
         with httpx.Client(verify=ssl_context) as client:

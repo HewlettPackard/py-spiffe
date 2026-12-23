@@ -30,14 +30,14 @@ class Config:
     """Represents the configuration for a Workload API client.
 
     Attributes:
-        spiffe_endpoint_socket (str): Path to the Workload API UDS.
+        spiffe_endpoint_socket (str): Address of the Workload API with its scheme.
     """
 
     def __init__(self, spiffe_endpoint_socket: str) -> None:
         """Initializes the Config class.
 
         Args:
-            spiffe_endpoint_socket: Path to Workload API UDS.
+            spiffe_endpoint_socket: Address of the Workload API with its scheme.
         """
         self.spiffe_endpoint_socket = spiffe_endpoint_socket
 
@@ -62,7 +62,7 @@ class ConfigSetter:
         """Initializes the ConfigSetter class.
 
         Args:
-            spiffe_endpoint_socket: Path to Workload API UDS. If not specified,
+            spiffe_endpoint_socket: Address of the Workload API with its scheme. If not specified,
                 the SPIFFE_ENDPOINT_SOCKET environment variable must be set.
 
         Raises:

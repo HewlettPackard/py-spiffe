@@ -37,6 +37,9 @@ class X509Context(object):
         Args:
             x509_svids: A list of X509Svid objects.
             x509_bundle_set: An X509BundleSet object.
+
+        Raises:
+            ArgumentError: If x509_svids is empty.
         """
 
         if not x509_svids:
@@ -53,7 +56,7 @@ class X509Context(object):
         (https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md#8-default-identity)
 
         Returns:
-            The first X509Svid object in the list, None in case the X509Context has no objects in the X509Svid list.
+            The first X509Svid object in the list, which is never empty.
 
         """
         return self._x509_svids[0]

@@ -11,6 +11,10 @@
   will return copies or immutable views.
 - **Documentation:** `X509Source.close()` and `JwtSource.close()`
   return without waiting for the watcher thread to end, and now say so.
+- **Documentation:** `X509Source` and `JwtSource` raise `ArgumentError`
+  at once, even with a timeout, when the Workload API socket file
+  doesn't exist. The documentation said that they wait while the agent
+  is unreachable.
 
 ### Fixed
 - **JWT bundles:** `JwtBundle.parse` now accepts an empty `keys`

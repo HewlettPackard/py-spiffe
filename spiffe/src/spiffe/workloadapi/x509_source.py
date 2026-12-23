@@ -55,6 +55,8 @@ class X509Source:
         """Creates a new X509Source.
 
            It blocks until the initial update has been received from the Workload API or until timeout_in_seconds is reached.
+           It keeps trying while the agent doesn't answer or the workload isn't registered. If it creates its own
+           client and the socket file doesn't exist, it raises ArgumentError at once, whatever the timeout.
            If the constructor raises, including on KeyboardInterrupt or SystemExit while it waits, it closes the
            source first; a client that was passed in stays open.
 
@@ -69,12 +71,12 @@ class X509Source:
                                  ownership and is responsible for closing it; the source will not close a client it
                                  does not own.
 
-            socket_path: Path to Workload API UDS. This will be used in case a the workload_api_client is not provided.
-                           If not specified, the SPIFFE_ENDPOINT_SOCKET environment variable must be set.
+            socket_path: Address of the Workload API with its scheme, for example unix:///tmp/spire-agent/public/api.sock.
+                         Used if workload_api_client is not provided. If neither is given, the
+                         SPIFFE_ENDPOINT_SOCKET environment variable must be set.
 
-            timeout_in_seconds: Time to wait for the first update of the Workload API. If no timeout is provided, and
-                                the connection with the Workload API fails, it will block Indefinitely while
-                                the connection is retried.
+            timeout_in_seconds: Time to wait for the first update of the Workload API. Without it, the constructor
+                                waits indefinitely.
 
             svid_picker: Function to choose the X.509 SVID from the list returned by the Workload API,
                     for example by `X509Svid.hint`. If it is not set, the default SVID is picked.
@@ -87,10 +89,11 @@ class X509Source:
             X509Source: New X509Source object, initialized with the X509Context fetched from the Workload API.
 
         Raises:
-            ArgumentError: If socket_path is invalid or not provided and SPIFFE_ENDPOINT_SOCKET env variable is not set.
+            ArgumentError: If the address is invalid, its socket file doesn't exist, or neither socket_path nor
+                           SPIFFE_ENDPOINT_SOCKET is set.
 
-            X509SourceError: In case a timeout was configured and it was reached during the source initialization waiting
-                             for the first update from the Workload API.
+            X509SourceError: If timeout_in_seconds passes before the first update, the Workload API returns an
+                             unretryable error, or svid_picker raises.
         """
         self._initialization_event = threading.Event()
         self._error: Optional[Exception] = None
@@ -134,7 +137,9 @@ class X509Source:
 
     @property
     def svid(self) -> X509Svid:
-        """Returns the X509-SVID that the source holds, not a copy.
+        """Deprecated: use get_x509_context().default_svid. Returns the X509-SVID that the source holds, not a copy.
+
+        Emits a DeprecationWarning.
 
         Raises:
             X509SourceError: In case this X509Source is closed or has an error.
@@ -181,7 +186,9 @@ class X509Source:
 
     @property
     def bundles(self) -> FrozenSet[X509Bundle]:
-        """Returns the set of all X509Bundles.
+        """Deprecated: use get_x509_context().x509_bundle_set.bundles. Returns the set of all X509Bundles.
+
+        Emits a DeprecationWarning.
 
         The set is new on every call, but the X509Bundle objects in it are the source's own. See
         the class documentation for what that means for changing them.
