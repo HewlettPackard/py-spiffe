@@ -190,6 +190,11 @@ If several SVIDs in a response have the same hint, the client keeps only the fir
 recommends. The trust bundles of the skipped X.509-SVIDs are still added to the X.509 context. SVIDs without a hint are
 never dropped.
 
+## Testing
+
+[Testing without SPIRE](https://github.com/HewlettPackard/py-spiffe/blob/main/docs/testing-without-spire.md) shows how
+to test your integration with `pytest` alone.
+
 ## Contributing
 
 See the [contribution guidelines](https://github.com/HewlettPackard/py-spiffe/blob/main/CONTRIBUTING.md), and report

@@ -21,6 +21,10 @@
   raises `AuthorityNotFoundError` and an empty token `ArgumentError`,
   which aren't `JwtSvidError`s. Catch `PySpiffeError` around the call to
   reject every bad token.
+- **Documentation:** Add a guide to
+  [testing without SPIRE](https://github.com/HewlettPackard/py-spiffe/blob/main/docs/testing-without-spire.md):
+  authorization rules, JWT-SVID validation, mTLS connections and SVID
+  rotation, with `pytest` and a fake agent.
 
 ### Fixed
 - **JWT bundles:** `JwtBundle.parse` now accepts an empty `keys`
