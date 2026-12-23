@@ -29,8 +29,9 @@ from types import FrameType
 
 from OpenSSL import SSL
 
-from spiffe import X509Source
+from spiffe import SpiffeId, X509Source
 from spiffetls import dial
+from spiffetls.tlsconfig.authorize import authorize_id
 
 
 def log_error(prefix: str, err: BaseException, debug: bool) -> None:
@@ -46,27 +47,26 @@ def send_request(
     timeout: float = 5.0,
 ) -> bytes:
     """
-    Send HTTP GET request and read response (best-effort, bounded).
+    Send HTTP GET request and read response, within timeout seconds in all.
 
-    NOTE:
-    spiffetls.dial() returns a pyOpenSSL Connection. Even in blocking mode,
-    OpenSSL may raise WantReadError / WantWriteError while the TLS state
-    machine makes progress. This smoke test uses minimal, bounded
-    select()-based retries to avoid flakiness.
+    The connection must be non-blocking. A pyOpenSSL Connection has no timeout of
+    its own: in blocking mode, recv() waits for a silent server indefinitely.
+    In non-blocking mode it raises WantReadError or WantWriteError instead, and
+    select() waits only for the time that is left.
     """
     request = (f"GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").encode(
         "ascii"
     )
 
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout
 
     def time_left() -> float:
-        return max(0.0, deadline - time.time())
+        return max(0.0, deadline - time.monotonic())
 
     # ---- Write request (handle WantRead / WantWrite) ----
     view = memoryview(request)
     while view:
-        if time.time() >= deadline:
+        if time.monotonic() >= deadline:
             raise TimeoutError("timeout sending request")
         try:
             sent = conn.send(view)
@@ -83,7 +83,7 @@ def send_request(
     # ---- Read response headers (bounded) ----
     data = b""
     while len(data) < 64 * 1024:
-        if time.time() >= deadline:
+        if time.monotonic() >= deadline:
             raise TimeoutError("timeout reading response")
         try:
             chunk = conn.recv(4096)
@@ -114,6 +114,11 @@ def main() -> None:
         "--host", default="127.0.0.1", help="Server host address (default: 127.0.0.1)"
     )
     parser.add_argument("--port", type=int, default=8443, help="Server port (default: 8443)")
+    parser.add_argument(
+        "--authorize",
+        default="self",
+        help="Expected server: 'self' (match client's SPIFFE ID) or a full SPIFFE ID (default: self)",
+    )
     parser.add_argument("--path", default="/health", help="Request path (default: /health)")
     parser.add_argument(
         "--interval",
@@ -125,7 +130,7 @@ def main() -> None:
         "--timeout",
         type=float,
         default=5.0,
-        help="Request timeout in seconds (default: 5.0)",
+        help="Timeout in seconds for connecting, and again for the request (default: 5.0)",
     )
     parser.add_argument(
         "--source-timeout",
@@ -159,8 +164,14 @@ def main() -> None:
     try:
         x509_source = X509Source(timeout_in_seconds=args.source_timeout)
 
+        if args.authorize == "self":
+            server_id = x509_source.get_x509_context().default_svid.spiffe_id
+        else:
+            server_id = SpiffeId(args.authorize)
+
         target = f"https://{args.host}:{args.port}{args.path}"
         print(f"[client] target={target}")
+        print(f"[client] authorize: {server_id}")
 
         while not stop_requested:
             leaf = x509_source.get_x509_context().default_svid.cert_chain[0]
@@ -169,8 +180,13 @@ def main() -> None:
             conn: SSL.Connection | None = None
             try:
                 addr = f"{args.host}:{args.port}"
-                conn = dial(addr, x509_source)
-                conn.setblocking(True)
+                conn = dial(
+                    addr,
+                    x509_source,
+                    authorize_fn=authorize_id(server_id),
+                    timeout=args.timeout,
+                )
+                conn.setblocking(False)
 
                 response = send_request(conn, args.path, timeout=args.timeout)
 

@@ -511,9 +511,9 @@ class _Settings:
 class SpiffeSSLContext:
     """SSL context that supports automatic refresh of SPIFFE X.509 SVIDs.
 
-    This class provides an interface compatible with Python's standard library
-    ssl.SSLContext while automatically refreshing certificates from an X509Source
-    as they rotate.
+    It can replace a standard library ssl.SSLContext only in clients that call its
+    wrap_socket method, such as synchronous httpx. It has no wrap_bio, so it doesn't
+    support asyncio. It follows an X509Source as certificates rotate.
 
     Peers are always authenticated as X509-SVIDs against the source's current bundle
     for their trust domain, unless verify_mode is set to ssl.CERT_NONE. The hostname
@@ -533,13 +533,18 @@ class SpiffeSSLContext:
     configures it.
 
     Example:
-        >>> from spiffe import X509Source
-        >>> from spiffetls import SpiffeSSLContext
-        >>> import httpx
-        >>>
-        >>> x509_source = X509Source()
-        >>> ctx = SpiffeSSLContext(x509_source)
-        >>> client = httpx.Client(verify=ctx)
+        import httpx
+        from spiffe import X509Source
+        from spiffetls import SpiffeSSLContext
+
+        with (
+            X509Source(timeout_in_seconds=30) as x509_source,
+            # Accepts any SPIFFE ID from a trusted domain.
+            # Use dial() with authorize_fn to require a specific peer.
+            httpx.Client(verify=SpiffeSSLContext(x509_source)) as client,
+        ):
+            response = client.get("https://service.example.org/data")
+            response.raise_for_status()
     """
 
     def __init__(

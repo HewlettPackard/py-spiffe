@@ -52,6 +52,8 @@ class JwtSource:
         """Creates a new JwtSource.
 
            It blocks until the initial update has been received from the Workload API or until timeout_in_seconds is reached.
+           It keeps trying while the agent doesn't answer or the workload isn't registered. If it creates its own
+           client and the socket file doesn't exist, it raises ArgumentError at once, whatever the timeout.
            If the constructor raises, including on KeyboardInterrupt or SystemExit while it waits, it closes the
            source first; a client that was passed in stays open.
            If the Workload API returns an unretryable error, the source closes itself, with the same effect as
@@ -63,19 +65,20 @@ class JwtSource:
                                  will close it when the source is closed. If a client is provided, the caller retains
                                  ownership and is responsible for closing it; the source will not close a client it
                                  does not own.
-            socket_path: Path to Workload API UDS. This will be used in case a the workload_api_client is not provided.
-                           If not specified, the SPIFFE_ENDPOINT_SOCKET environment variable will be used and thus, must be set.
-            timeout_in_seconds: Time to wait for the first update of the Workload API. If not provided, and
-                                the connection with the Workload API fails, it will block indefinitely while
-                                the connection is retried.
+            socket_path: Address of the Workload API with its scheme, for example unix:///tmp/spire-agent/public/api.sock.
+                         Used if workload_api_client is not provided. If neither is given, the
+                         SPIFFE_ENDPOINT_SOCKET environment variable must be set.
+            timeout_in_seconds: Time to wait for the first update of the Workload API. Without it, the constructor
+                                waits indefinitely.
 
         Returns:
-            JwtSource: New DefaultJwtSource object, initialized with the JwtBundleSet fetched from the Workload API.
+            JwtSource: New JwtSource object, initialized with the JwtBundleSet fetched from the Workload API.
 
         Raises:
-            ArgumentError: If socket_path is invalid or not provided and SPIFFE_ENDPOINT_SOCKET env variable is not set.
-            JwtSourceError: In case a timeout was configured and it was reached during the source initialization waiting
-                             for the first update from the Workload API.
+            ArgumentError: If the address is invalid, its socket file doesn't exist, or neither socket_path nor
+                           SPIFFE_ENDPOINT_SOCKET is set.
+            JwtSourceError: If timeout_in_seconds passes before the first update, or the Workload API returns an
+                            unretryable error.
         """
 
         self._initialization_event = threading.Event()
@@ -152,7 +155,7 @@ class JwtSource:
         breaking release it will raise as well.
 
         Args:
-            audience: List of audiences for the JWT SVID.
+            audience: Set of audiences for the JWT SVID.
             subject: SPIFFE ID subject for the JWT.
             timeout: Deadline in seconds for the Workload API call. Overrides the client default.
 
@@ -184,7 +187,7 @@ class JwtSource:
         breaking release it will raise as well.
 
         Args:
-            audiences: List of audiences for the JWT SVID.
+            audiences: Set of audiences for the JWT SVID.
             subject: SPIFFE ID subject for the JWT.
             timeout: Deadline in seconds for the Workload API call. Overrides the client default.
 

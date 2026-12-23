@@ -15,12 +15,14 @@ uv run --package py-spiffe-examples httpx-stdlib-mtls-client --host 127.0.0.1 --
 - Workload API connectivity
 - X.509 SVID rotation
 - reconnect behavior after SPIRE Agent restarts
-- mTLS authorization
+- mTLS authorization, by exact SPIFFE ID on both sides
 
 `httpx-stdlib-mtls-client` validates:
 - `SpiffeSSLContext` integration with `httpx`
 - stdlib TLS compatibility
 - certificate refresh behavior
+
+It accepts a server with any SPIFFE ID from a trusted domain.
 
 Prerequisites:
 - SPIRE Agent running and reachable
@@ -38,8 +40,8 @@ uv run --package py-spiffe-examples httpx-stdlib-mtls-client --host 127.0.0.1 --
 
 Useful flags:
 - `--debug` for verbose tracebacks
-- `--authorize <spiffe-id>` on `mtls-smoke-server` to override the default
-  self-authorization policy
+- `--authorize <spiffe-id>` on `mtls-smoke-server` and `mtls-smoke-client` to
+  set the SPIFFE ID that the peer must have. By default it's the program's own.
 - `--interval`, `--timeout`, and `--source-timeout` on the clients to tune
   polling and startup behavior
 

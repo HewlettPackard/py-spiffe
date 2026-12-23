@@ -12,18 +12,23 @@ The package is experimental and part of [py-spiffe](https://github.com/HewlettPa
 - TLS connections with SPIFFE ID validation.
 - Mutual TLS (MTLS) support for authenticated client-server communication.
 - Customizable server and client TLS configurations.
-- Standard library-compatible SSL context with automatic certificate refresh.
+- SSL context for synchronous HTTP clients, with automatic certificate refresh.
 
 ## Quick Start
+
+For `spiffe-tls` 0.5.2, follow
+[its README](https://github.com/HewlettPackard/py-spiffe/blob/spiffe-tls-v0.5.2/spiffe-tls/README.md#quick-start).
 
 ### Server Setup
 
 This snippet creates an mTLS listener and accepts one connection, only from the given client SPIFFE ID. It leaves out
 the accept loop, reading from and writing to the connection, and error handling: `do_handshake()` runs the TLS handshake
-and raises `OpenSSL.SSL.Error` if the client is rejected.
+and raises `OpenSSL.SSL.Error` if the client is rejected. Neither `accept()` nor `do_handshake()` has a timeout, so a
+client that stalls blocks the thread that serves it.
 
 ```python
 # Create a TLS server with SPIFFE-based MTLS
+# Needs spiffe-tls 0.5.3 or later
 from spiffe import SpiffeId, X509Source
 from spiffetls import ListenOptions, listen
 from spiffetls.mode import ServerTlsMode
@@ -54,6 +59,7 @@ I/O with pyOpenSSL, not a timeout.
 
 ```python
 # Establish a secure connection to a TLS server
+# Needs spiffe-tls 0.5.3 or later
 from spiffe import SpiffeId, X509Source
 from spiffetls import dial
 from spiffetls.tlsconfig.authorize import authorize_id
@@ -74,8 +80,10 @@ doesn't look complete to the peer. Calling `close()` yourself never sends it.
 
 ### Using with Standard HTTP Libraries
 
-`SpiffeSSLContext` is an `ssl.SSLContext` that you can pass to an HTTP library, for example as `verify` in
-`httpx`.
+`SpiffeSSLContext` can replace an `ssl.SSLContext` only in clients that call its `wrap_socket` method, such as
+synchronous `httpx`, which takes it as `verify`. It doesn't support asyncio, which needs `wrap_bio`: `httpx.AsyncClient`
+fails with `AttributeError: 'SpiffeSSLContext' object has no attribute 'wrap_bio'`. In an asyncio application, run the
+synchronous client in a worker thread, for example with `asyncio.to_thread`.
 
 This snippet authenticates the server but accepts any SPIFFE ID from a trusted trust domain, and doesn't check the
 hostname: `SpiffeSSLContext` takes no `authorize_fn`. A client that requires a particular SPIFFE ID should use
@@ -98,7 +106,8 @@ with (
     response.raise_for_status()
 ```
 
-The `SpiffeSSLContext` provides a standard library-compatible interface that automatically refreshes X.509 SVIDs as they rotate, without requiring manual updates to the SSL context. Each update builds a new context for new connections; connections that already exist keep theirs. This is particularly useful for long-running applications.
+`SpiffeSSLContext` follows the `X509Source` as X.509-SVIDs and bundles rotate. Each update builds a new context for new
+connections; connections that already exist keep theirs.
 
 ### Peer Authentication
 
@@ -174,10 +183,10 @@ With earlier pyOpenSSL versions updates apply, but the chain accumulates interme
 of another key type can stay presentable, and an update can overlap with threads that create connections from it.
 
 To migrate, use `listen` for a server, `dial` for a client connection, and `SpiffeSSLContext` for a context that you
-pass to an HTTP library. `SpiffeSSLContext` takes no `authorize_fn` and accepts any peer with a valid X509-SVID. A
-client that requires a particular SPIFFE ID should use `dial` with `authorize_fn`. In `spiffe-tls` 0.3.2 to 0.4.1,
-`listen` and `SpiffeSSLContext` also update their context in place and stop rotating the same way with pyOpenSSL 26.2
-or later: upgrade to 0.5.x.
+pass to a synchronous HTTP client. `SpiffeSSLContext` takes no `authorize_fn` and accepts any peer with a valid
+X509-SVID. A client that requires a particular SPIFFE ID should use `dial` with `authorize_fn`. In `spiffe-tls` 0.3.2 to
+0.4.1, `listen` and `SpiffeSSLContext` also update their context in place and stop rotating the same way with pyOpenSSL
+26.2 or later: upgrade to 0.5.x.
 
 ### Authorization Functions
 

@@ -31,7 +31,7 @@ Below are examples demonstrating the core functionalities of the `spiffe` packag
 from spiffe import WorkloadApiClient
 
 # Fetch X.509 and JWT SVIDs
-with WorkloadApiClient() as client:
+with WorkloadApiClient(default_timeout=5.0) as client:
     x509_svid = client.fetch_x509_svid()
     print(f'SPIFFE ID: {x509_svid.spiffe_id}')
 
@@ -39,21 +39,19 @@ with WorkloadApiClient() as client:
     print(f'SPIFFE ID: {jwt_svid.spiffe_id}')
 ```
 
-By default, blocking Workload API calls wait without a deadline. To avoid
-indefinitely blocking a calling thread when the Workload API is unresponsive,
-set `default_timeout` on the client or pass a per-call `timeout` in seconds:
+`default_timeout` is the deadline in seconds for each blocking call. Without it,
+a call waits indefinitely if the Workload API doesn't answer. A per-call
+`timeout` overrides it:
 
 ```python
 from spiffe import WorkloadApiClient
 
 with WorkloadApiClient(default_timeout=5.0) as client:
-    jwt_svid = client.fetch_jwt_svid(audience={"test"})
     jwt_svid = client.fetch_jwt_svid(audience={"test"}, timeout=1.0)
 ```
 
-Per-call timeouts override `default_timeout`. Deadline expiry is reported as
-the SPIFFE-specific error for the call, such as `FetchJwtSvidError`. Timeouts do
-not apply to long-lived streaming methods.
+Deadline expiry is reported as the SPIFFE-specific error for the call, such as
+`FetchJwtSvidError`. Timeouts do not apply to long-lived streaming methods.
 
 When a workload is entitled to more than one identity, the Workload API may
 attach an operator-defined `hint` (for example `internal` or `external`) to each
@@ -91,9 +89,18 @@ with X509Source(timeout_in_seconds=30) as source:
     print(f'SPIFFE ID: {x509_svid.spiffe_id}')
 ```
 
-Creating a source blocks until the first update arrives from the Workload API. Without `timeout_in_seconds` it
-waits indefinitely, for example while the agent is unreachable; with it, the constructor raises `X509SourceError`
-when the time runs out. `JwtSource` takes the same argument.
+Creating a source blocks until the first update arrives from the Workload API. If none arrives, the result depends on
+the cause:
+
+- The socket file doesn't exist: the constructor raises `ArgumentError` at once, with or without `timeout_in_seconds`.
+  It doesn't wait for the agent to create the file. `WorkloadApiClient` does the same.
+- The agent doesn't answer, nothing listens on the socket, or the workload isn't registered: the source keeps trying.
+  With `timeout_in_seconds`, the constructor raises `X509SourceError` when the time runs out. Without it, the
+  constructor waits indefinitely.
+
+The `X509SourceError` doesn't tell those causes apart. `WorkloadApiClient.fetch_x509_svid(timeout=5.0)` does:
+its `FetchX509SvidError` includes the gRPC status, for example `PERMISSION_DENIED` for a workload that isn't registered.
+`JwtSource` starts the same way and raises `JwtSourceError`.
 
 When the workload receives more than one X.509-SVID, pass an `svid_picker` to
 choose which one the source uses, for example by `hint`. The picker is called with
@@ -117,7 +124,7 @@ def pick_internal(svids):
     raise ValueError("no X.509-SVID with hint 'internal'")
 
 
-with X509Source(svid_picker=pick_internal) as source:
+with X509Source(timeout_in_seconds=30, svid_picker=pick_internal) as source:
     x509_svid = source.get_x509_context().default_svid
     print(f'SPIFFE ID: {x509_svid.spiffe_id}, hint: {x509_svid.hint}')
 ```

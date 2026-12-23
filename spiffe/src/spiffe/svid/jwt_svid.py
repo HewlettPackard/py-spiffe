@@ -133,7 +133,7 @@ class JwtSvid(object):
         Args:
             spiffe_id: A valid SpiffeId instance.
             audience: The intended recipients of JWT-SVID as present in the 'aud' claims.
-            expiry: Date and time in UTC specifying expiry date of the JwtSvid.
+            expiry: Expiry of the JwtSvid as Unix time in seconds.
             claims: Key-value pairs with all the claims present in the token.
             token: Encoded token.
             hint: An operator-specified string provided by the Workload API to guide which SVID

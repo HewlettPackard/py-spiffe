@@ -10,6 +10,7 @@
 ### Changed
 
 - **Documentation:** With pyOpenSSL 26.2 or later, a setting applied to `listener.get_context()` (for example `set_min_proto_version`, `set_alpn_select_callback` or `set_cipher_list`) raises `ValueError`, because `listen` has already created a connection from that context. Earlier versions applied the setting, but it didn't carry over to the next context generation. `SpiffeSSLContext` applies its own settings to every new context, but it has no ALPN selection callback and no `authorize_fn`. See [Credential Rotation](README.md#credential-rotation).
+- **Documentation:** `SpiffeSSLContext` works only with clients that call `wrap_socket`, such as synchronous `httpx`. It doesn't support asyncio, which needs `wrap_bio`. The documentation presented it as an `ssl.SSLContext` for any HTTP library.
 
 ### Fixed
 

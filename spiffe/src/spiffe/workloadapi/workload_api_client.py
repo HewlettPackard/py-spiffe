@@ -289,11 +289,12 @@ class WorkloadApiClient:
         Creates a new Workload API Client.
 
         This client interfaces with the Workload API using a Unix Domain Socket (UDS). If `socket_path` is not explicitly provided,
-        the client attempts to use the path specified by the `SPIFFE_ENDPOINT_SOCKET` environment variable.
+        the client uses the address in the `SPIFFE_ENDPOINT_SOCKET` environment variable.
 
         Parameters:
-            socket_path (Optional[str]): The file path to the Workload API UDS. If omitted, the client looks for the
-                                        path in the `SPIFFE_ENDPOINT_SOCKET` environment variable.
+            socket_path (Optional[str]): Address of the Workload API with its scheme, for example
+                                        `unix:///tmp/spire-agent/public/api.sock`. If omitted, the client takes it
+                                        from the `SPIFFE_ENDPOINT_SOCKET` environment variable.
             default_timeout (Optional[float]): Default deadline, in seconds, applied to every blocking
                                         Workload API call (the one-shot fetch and validate methods). Each
                                         call may override it with its own `timeout` argument. When `None`
@@ -302,8 +303,8 @@ class WorkloadApiClient:
                                         streaming methods (`stream_x509_contexts`, `stream_jwt_bundles`).
 
         Raises:
-            ArgumentError: If `socket_path` is not provided and no path is found in the `SPIFFE_ENDPOINT_SOCKET`
-                           environment variable, or if the provided `socket_path` is invalid.
+            ArgumentError: If the address is invalid, its socket file doesn't exist, or neither `socket_path` nor
+                           `SPIFFE_ENDPOINT_SOCKET` is set.
         """
         self._default_timeout = default_timeout
         try:
@@ -460,7 +461,7 @@ class WorkloadApiClient:
         If more than one SVID has the same non-empty hint, only the first one is returned.
 
         Args:
-            audience: List of audiences for the JWT SVID.
+            audience: Set of audiences for the JWT SVID.
             subject: SPIFFE ID subject for the JWT.
             timeout: Deadline in seconds for this call. Overrides the client default.
 

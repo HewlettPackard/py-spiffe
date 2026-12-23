@@ -59,7 +59,7 @@ def authorize_id(expected_spiffe_id: SpiffeId) -> Callable[[crypto.X509], bool]:
 
 
 def authorize_one_of(allowed_ids: Set[SpiffeId]) -> Callable[[crypto.X509], bool]:
-    """Authorizes any SPIFFE ID in the given list of IDs."""
+    """Authorizes any SPIFFE ID in the given set of IDs."""
 
     def _authorize(cert: crypto.X509) -> bool:
         try:
