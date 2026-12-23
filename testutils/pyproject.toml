@@ -13,4 +13,4 @@ where = ["src"]
 include = ["testutils*"]
 
 [tool.setuptools.package-data]
-testutils = ["py.typed"]
+testutils = ["py.typed", "conformance/*.json"]

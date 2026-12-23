@@ -34,8 +34,8 @@ from spiffe import SpiffeId, TrustDomain
 from spiffe.spiffe_id.spiffe_id import SpiffeIdError, TrustDomainError
 from testutils.utils import run_with_time_limit
 
-CORPUS_TAG = "v0.4.0"
-CORPUS_COMMIT = "816c4fd451464093804c00353be26ced46090afe"
+CORPUS_TAG = "v0.5.0"
+CORPUS_COMMIT = "e627b1bc31ef7cb9d0b07becff1aa1d74dad31a5"
 MANIFEST_PATH = Path(__file__).parent / "conformance" / "spiffe-id.json"
 MANIFEST_SHA256 = "b9ee0a4bc92e4943dcadfadfa8dc1acde39a0590810de71d82f6f256984111e3"
 
