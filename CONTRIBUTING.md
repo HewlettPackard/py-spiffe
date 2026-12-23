@@ -1,81 +1,121 @@
-# Contributing
+# Contributing to py-spiffe
 
-Welcome, and thank you for your interest in contributing to our project!  Below, you'll find step-by-step instructions
-to prepare your development environment and guide you through submitting your contributions effectively.
+Thank you for your interest in contributing! This guide takes you from a clone to a pull request.
 
-## Development Setup
+## Prerequisites
 
-### Prerequisites
+- Git
+- [uv](https://docs.astral.sh/uv/getting-started/installation/). It uses an installed Python 3.10 or later, or downloads
+  one.
+- [Node.js](https://nodejs.org/), which the type checker (pyright) runs on
+- Linux x86_64, for the [integration tests](#integration-tests) only
 
-Before starting, please make sure you have the following installed:
+## Set up
 
-- **Python 3.10 or higher**: Check your Python version with `python --version`.
-- **uv**: For dependency management and packaging.
-  [Follow the installation instructions here](https://docs.astral.sh/uv/getting-started/installation/).
+[Fork the repository](https://github.com/HewlettPackard/py-spiffe/fork), then clone your fork, create a branch and
+install the [commit hooks](#commit-hooks):
 
-### Setting Up Your Development Environment
+```bash
+git clone https://github.com/<your-account>/py-spiffe.git
+cd py-spiffe
+git switch -c fix/short-description
+uv run pre-commit install
+```
 
-1. **Install pre-commit**: This tool ensures your contributions meet our code quality standards.
+## Check your change
+
+Run this before you open a pull request:
+
+```bash
+./dev all
+```
+
+It runs the linters and type checks, builds the packages and runs the unit tests. It doesn't run the
+[integration tests](#integration-tests).
+
+To run one step at a time:
+
+| Command | What it does |
+| --- | --- |
+| `./dev format` | Formats the code |
+| `./dev lint` | Checks formatting, lint rules and types |
+| `./dev build` | Builds the packages into `dist/` |
+| `./dev test` | Runs the unit tests |
+| `./dev compile-proto` | Regenerates the gRPC code after a change to `workload.proto` |
+
+All of them except `compile-proto` accept package names, for example `./dev test spiffe`. CI tests Python 3.10 to 3.13.
+To use one of those versions, set `UV_PYTHON`, for example `UV_PYTHON=3.10 ./dev all`.
+
+## Integration tests
+
+The integration tests need a SPIRE server and agent, which `.github/workflows/scripts/run-spire.sh` sets up on Linux
+x86_64. On other platforms, rely on your pull request's CI, which runs these tests.
+
+The script is written for CI. Run it in a disposable virtual machine or container, because it:
+
+- downloads SPIRE from GitHub and unpacks it into `spire-1.16.0/` in the current directory
+- writes to `/tmp/spire-server` and `/tmp/spire-agent`
+- starts a SPIRE server and agent, registers test workloads and leaves both running
+
+`--yes` accepts this. Without it, the script changes nothing and exits. It needs `curl` and `tar`.
+
+From the repository root, run the script and the tests as the same user, because the registration entries match its user
+ID:
+
+```bash
+.github/workflows/scripts/run-spire.sh --yes &&
+  SPIFFE_ENDPOINT_SOCKET=unix:/tmp/spire-agent/public/api.sock ./dev integration
+```
+
+SPIRE keeps running, so repeat only the second command to run the tests again. When you're done, discard the virtual
+machine or container. To run the script again, start with a new one.
+
+To use a SPIRE agent you already run, set `SPIFFE_ENDPOINT_SOCKET` to its address and register the test process as a
+workload. The tests that check SVID hints are skipped without the script's registration entries.
+
+## Open a pull request
+
+1. Add or update tests for a change in behavior, and update the documentation it affects.
+2. If users of a package can observe the change after upgrading, add an entry under `[Unreleased]` in
+   [`spiffe/CHANGELOG.md`](spiffe/CHANGELOG.md) or [`spiffe-tls/CHANGELOG.md`](spiffe-tls/CHANGELOG.md).
+3. Stage your files by name, new ones included, and commit with a
+   [DCO](https://developercertificate.org/) sign-off (`-s`), which every commit needs:
+
+   ```bash
+   git add <files>
+   git commit -s -m "fix(spiffe): reject empty trust domains"
    ```
-   uv tool install pre-commit
-   pre-commit install
+
+4. Push the branch to your fork, open a pull request against `main` and fill in the template:
+
+   ```bash
+   git push -u origin fix/short-description
    ```
 
-1. **Run Tests**: Ensure your changes don't break anything:
-    ```sh
-    ./dev test
-    ```
+Commit messages and pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/):
+`<type>(<scope>): <description>`. The scope is usually the package, `spiffe` or `spiffe-tls`; omit it when the change
+isn't specific to one. Mark a breaking change with `!` before the colon.
 
-1. **Check Code Style (Linting)**: To ensure your code complies with our style guide:
-    ```sh
-    ./dev lint
-    ```
+Report vulnerabilities privately, as the [security policy](SECURITY.md) describes, not in a pull request or issue.
 
-1. **Format Code**: Automatically format your code to match our project's coding standards:
-    ```sh
-    ./dev format
-    ```
+### Commit hooks
 
-1. **Build the Project**
-    ```sh
-    ./dev build
-    ```
+On every commit, the hooks run `./dev lint` and can change files:
 
-### Additional Steps
+- If a tracked Python file other than `__init__.py` has no copyright header, they add it and stop the commit. Stage the
+  file and commit again.
+- If a `pyproject.toml` is staged, they update `uv.lock` and stage it. `./dev` may have updated `uv.lock` before: stage
+  both files together, or the commit fails.
 
-- **Regenerate Protobuf Code**: If you modify `workload.proto`, regenerate the Python code:
-    ```sh
-    ./dev compile-proto
-    ```
-  Then, amend `workload_pb2_grpc.py` by adjusting the import line:
-    ```python
-    from . import workload_pb2 as workload__pb2
-    ```
+### Code style
 
-## How to Contribute
+Follow the [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html). Write docstrings for modules,
+classes and functions, and put types in the signatures, not in the docstrings.
 
-1. **Fork the repository**: Start by forking the repository to your GitHub account.
-2. **Clone your fork**: Clone the repository to your local machine.
-   ```
-   git clone git@github.com:<your_github_account>/py-spiffe.git
-   ```
-3. **Create a feature branch**: Make changes in a new branch.
-   ```
-   git checkout -b feature/fooBar
-   ```
-4. **Make your changes**: Add your contribution.
-5. **Commit your changes**: Use clear, concise commit messages.
-   ```
-   git commit -am 'Add some fooBar' --signoff
-   ```
-6. **Push to your fork**: Upload your branch to GitHub.
-   ```
-   git push origin feature/fooBar
-   ```
-7. **Open a pull request**: Submit your changes for review by opening a pull request to the upstream main branch.
+## Releases
 
-### Conventions
+For maintainers: pushing a tag publishes a package to PyPI, with the version in its `pyproject.toml`. The workflow
+doesn't check that the tag matches that version.
 
-- We follow the **Google Python Style Guide** ([guide link](https://google.github.io/styleguide/pyguide.html)).
-- **Docstrings** are crucial for modules, classes, and functions. Include PEP 484 type annotations in function
-  signatures rather than in docstrings.
+- `spiffe-v<version>` publishes `spiffe`.
+- `spiffe-tls-v<version>` publishes `spiffe-tls`.

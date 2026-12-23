@@ -15,25 +15,21 @@ Python packages for [SPIFFE](https://spiffe.io) workload identity: a
 
 ## Installation
 
-You can install the `spiffe` and `spiffe-tls` packages directly from PyPI:
-
 ```bash
 pip install spiffe
-pip install spiffe-tls
+pip install spiffe-tls  # also installs spiffe
 ```
+
+Both packages require Python 3.10 or later. CI tests them with Python 3.10 to 3.13 on Linux x86_64. They connect to the
+Workload API only through `unix:` addresses (Unix domain sockets).
 
 ## Examples
 
-Manual smoke test examples are documented in [examples/README.md](examples/README.md).
-They are exposed as `uv` entry points:
-
-- `uv run --package py-spiffe-examples mtls-smoke-server`
-- `uv run --package py-spiffe-examples mtls-smoke-client`
-- `uv run --package py-spiffe-examples httpx-stdlib-mtls-client`
-
-These examples are intended for manual testing only and not for production use.
+[examples/README.md](examples/README.md) describes programs for manual smoke tests against a running SPIRE agent. They
+aren't meant for production use.
 
 ## Contributing
 
-Contributions to both `spiffe` and the `spiffe-tls` packages are welcome! Please see
-our [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on how to contribute to the project.
+See [CONTRIBUTING.md](CONTRIBUTING.md) to set up the project, test a change and open a pull request. Report bugs in the
+[issue tracker](https://github.com/HewlettPackard/py-spiffe/issues), and vulnerabilities privately, as the
+[security policy](SECURITY.md) describes.

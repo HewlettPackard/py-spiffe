@@ -3,12 +3,30 @@
 SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 
 # Constants
+# CONTRIBUTING.md names the folder this version unpacks into.
 spire_version="1.16.0"
 spire_folder="spire-${spire_version}"
 spire_server_log_file="/tmp/spire-server/server.log"
 spire_agent_log_file="/tmp/spire-agent/agent.log"
 # Join-token alias used as the parent of workload entries, not the attested agent ID.
 agent_id="spiffe://example.org/myagent"
+
+platform="$(uname -sm)"
+if [ "${platform}" != "Linux x86_64" ]; then
+  echo "run-spire.sh supports only Linux x86_64, not ${platform}. Nothing was changed." >&2
+  exit 1
+fi
+
+if [ "${1:-}" != "--yes" ]; then
+  cat >&2 <<EOF
+run-spire.sh is written for CI. Nothing was changed. On this machine, it would:
+- download SPIRE and unpack it into ${PWD}/${spire_folder}
+- write to /tmp/spire-server and /tmp/spire-agent
+- start a SPIRE server and agent, register test workloads and leave both running
+To accept this, run it again with --yes.
+EOF
+  exit 1
+fi
 
 # Helper function to wait for a service to be available
 function wait_for_service() {
