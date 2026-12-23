@@ -513,20 +513,26 @@ class WorkloadApiClient:
     def validate_jwt_svid(
         self, token: str, audience: str, timeout: Optional[float] = None
     ) -> JwtSvid:
-        """Validates the JWT-SVID token. The parsed and validated JWT-SVID is returned.
+        """Asks the Workload API to validate a JWT-SVID received from another workload.
+
+        Each call is a request to the Workload API. To validate tokens locally, use JwtSvid.parse_and_validate with
+        a bundle from a JwtSource.
+
+        A valid token shows which SPIFFE ID it was issued to, not that this ID is allowed to call you. The caller
+        has to compare the spiffe_id of the result with the IDs it accepts.
 
         Args:
-            token: JWT to validate.
-            audience: expected audience to validate against.
+            token: The encoded token.
+            audience: The expected audience. The token's 'aud' claim must contain it.
             timeout: Deadline in seconds for this call. Overrides the client default.
 
         Returns:
-            JwtSvid: If the token and audience could be validated.
+            JwtSvid: The validated JWT-SVID.
 
         Raises:
-            ArgumentError: In case token or audience is empty.
-            ValidateJwtSvidError: In case an error occurs calling the Workload API or
-                                in case the response from the Workload API cannot be processed.
+            ArgumentError: If the token or the audience is empty.
+            ValidateJwtSvidError: If the Workload API rejects the token, the call fails, for example because the
+                Workload API is unreachable, or the token cannot be parsed. The type doesn't tell these apart.
         """
         if not token:
             raise ArgumentError('Token cannot be empty')
