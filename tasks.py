@@ -17,7 +17,10 @@ under the License.
 from __future__ import annotations
 
 import argparse
+import os
+import re
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Sequence
@@ -50,18 +53,10 @@ class PackageTasks:
     directory: str
     verifytypes_module: str | None = None
     has_unit_tests: bool = True
-    has_integration_tests: bool = True
     lint_targets: tuple[str, ...] = ("src", "tests")
 
 
 PACKAGES = {
-    "examples": PackageTasks(
-        name="py-spiffe-examples",
-        directory="examples",
-        has_unit_tests=False,
-        has_integration_tests=False,
-        lint_targets=("src",),
-    ),
     "spiffe": PackageTasks(
         name="spiffe",
         directory="spiffe",
@@ -72,8 +67,16 @@ PACKAGES = {
         directory="spiffe-tls",
         verifytypes_module="spiffetls",
     ),
+    # Last, so that the integration tests of the packages run first.
+    "examples": PackageTasks(
+        name="py-spiffe-examples",
+        directory="examples",
+        has_unit_tests=False,
+    ),
 }
 PACKAGE_NAMES = tuple(PACKAGES)
+PYPI_PACKAGES = (PACKAGES["spiffe"], PACKAGES["spiffe-tls"])
+MAIN_BRANCH_URL = "https://github.com/HewlettPackard/py-spiffe/blob/main/"
 
 
 def parse_package_name(name: str) -> str:
@@ -133,7 +136,56 @@ def format_command(args: argparse.Namespace) -> None:
         run_uv_package(package, "ruff", "format", *package.lint_targets)
 
 
+def heading_anchors(text: str) -> set[str]:
+    """Returns the anchors that GitHub gives to the headings of a Markdown text."""
+    anchors: set[str] = set()
+    for heading in re.findall(r"^#+ +(.+)$", text, re.MULTILINE):
+        title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", heading).strip().lower()
+        slug = re.sub(r"[^\w\- ]", "", title).replace(" ", "-")
+        anchor, count = slug, 0
+        while anchor in anchors:
+            count += 1
+            anchor = f"{slug}-{count}"
+        anchors.add(anchor)
+    return anchors
+
+
+def read_markdown(path: Path) -> str:
+    """Returns the text without its code blocks."""
+    text = path.read_text(encoding="utf-8")
+    return re.sub(r"^ *(```+|~~~+).*?^ *\1", "", text, flags=re.MULTILINE | re.DOTALL)
+
+
+def check_links() -> None:
+    """Checks the links to files and headings of this repository, without network access."""
+    package_readmes = [ROOT / package.directory / "README.md" for package in PYPI_PACKAGES]
+    errors: list[str] = []
+    for name in capture(("git", "ls-files", "*.md")).splitlines():
+        path = ROOT / name
+        text = re.sub(r"`[^`\n]*`", "", read_markdown(path))
+        links = re.findall(r"\]\(([^)\s]+)", text)
+        links += re.findall(r"^ *\[[^\]]+\]: *(\S+)", text, re.MULTILINE)
+        for link in links:
+            if link.startswith(MAIN_BRANCH_URL):
+                file, _, anchor = link.removeprefix(MAIN_BRANCH_URL).partition("#")
+                target = ROOT / file
+            elif re.match(r"[a-z][a-z0-9+.-]*:", link):
+                continue
+            else:
+                file, _, anchor = link.partition("#")
+                target = path.parent / file if file else path
+                if file and path in package_readmes:
+                    errors.append(f"{name}: {link}: relative links don't work on PyPI")
+            if not target.exists():
+                errors.append(f"{name}: {link}: no such file")
+            elif anchor and anchor not in heading_anchors(read_markdown(target)):
+                errors.append(f"{name}: {link}: no such heading")
+    if errors:
+        raise SystemExit("\n".join(("Broken links:", *errors)))
+
+
 def lint(args: argparse.Namespace) -> None:
+    check_links()
     uv_run("ruff", "format", "--check", "--diff", *ROOT_LINT_TARGETS)
     uv_run("ruff", "check", *ROOT_LINT_TARGETS)
     uv_run("mypy", *ROOT_LINT_TARGETS)
@@ -177,6 +229,8 @@ def test(args: argparse.Namespace) -> None:
             "--all-groups",
             "pytest",
             "tests/unit",
+            # For the examples in docstrings.
+            "src",
             "-W",
             "ignore::DeprecationWarning",
         )
@@ -184,9 +238,6 @@ def test(args: argparse.Namespace) -> None:
 
 def integration(args: argparse.Namespace) -> None:
     for package in selected_packages(args.packages):
-        if not package.has_integration_tests:
-            print(f"{package.name}: no integration tests")
-            continue
         run_uv_package(
             package,
             "--all-groups",
@@ -195,6 +246,38 @@ def integration(args: argparse.Namespace) -> None:
             "-W",
             "ignore::DeprecationWarning",
         )
+
+
+def test_published(_: argparse.Namespace) -> None:
+    for package in PYPI_PACKAGES:
+        directory = ROOT / package.directory
+        tests = sorted(directory.glob("tests/unit/**/test_readme*.py"))
+        with tempfile.TemporaryDirectory(prefix="py-spiffe-published-") as environment:
+            uv("venv", "--quiet", environment)
+            # Lists the installed versions. Of these packages, only testutils comes from this
+            # repository.
+            uv(
+                "pip",
+                "install",
+                "--python",
+                environment,
+                "--no-sources",
+                "--refresh-package",
+                "spiffe",
+                "--refresh-package",
+                "spiffe-tls",
+                package.name,
+                "httpx",
+                "pytest",
+                "--editable",
+                str(ROOT / "testutils"),
+            )
+            subprocess.run(
+                (f"{environment}/bin/pytest", "-rs", "-W", "ignore", *map(str, tests)),
+                cwd=directory,
+                env={**os.environ, "README_TESTS_PUBLISHED": "1"},
+                check=True,
+            )
 
 
 def compile_proto(_: argparse.Namespace) -> None:
@@ -288,6 +371,12 @@ def build_parser() -> argparse.ArgumentParser:
     integration_parser = subparsers.add_parser("integration", help="Run integration tests")
     add_package_argument(integration_parser)
     integration_parser.set_defaults(func=integration)
+
+    published_parser = subparsers.add_parser(
+        "test-published",
+        help="Run the README tests with the package versions on PyPI",
+    )
+    published_parser.set_defaults(func=test_published)
 
     all_parser = subparsers.add_parser("all", help="Run lint, build, and unit tests")
     add_package_argument(all_parser)

@@ -14,8 +14,11 @@ License for the specific language governing permissions and limitations
 under the License.
 """
 
+import doctest
+
 import pytest
 
+from spiffe.spiffe_id import spiffe_id as spiffe_id_module
 from spiffe.spiffe_id.spiffe_id import SpiffeId, SpiffeIdError, TrustDomain
 
 
@@ -357,3 +360,11 @@ def test_spiffe_id_trust_domain_and_string_eq_hash_invariant() -> None:
     assert TrustDomain("example.org") == "example.org"
     assert SpiffeId("spiffe://example.org") != TrustDomain("example.org")
     assert equal_pairs > len(values)
+
+
+def test_docstring_examples_are_doctests() -> None:
+    """`./dev test` runs the doctests in src, but doesn't notice when one is gone."""
+    doctests = doctest.DocTestFinder().find(spiffe_id_module)
+    documented = {test.name.rpartition('.')[2] for test in doctests if test.examples}
+
+    assert documented == {'SpiffeId', 'TrustDomain'}

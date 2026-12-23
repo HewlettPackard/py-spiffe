@@ -26,12 +26,14 @@ This module provides utility functions to work with public/private keys and gene
 
 import jwt
 import datetime
+import json
 from calendar import timegm
 from typing import Set
 from spiffe.utils.certificate_utils import PRIVATE_KEY_TYPES
 from spiffe.spiffe_id.spiffe_id import TrustDomain
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
 
 TEST_JWKS_DIR = Path(__file__).parent / 'jwks'
 JWKS_1_EC_KEY = read_file_bytes(TEST_JWKS_DIR / 'jwks_1_ec_key.json')
@@ -73,6 +75,11 @@ TEST_KEY_ID = 'kid1'
 TEST_AUDIENCE = {'joe', 'test', 'other'}
 TEST_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 TEST_KEY_PEM = extract_key_pair_pems(TEST_KEY)[0]
+TEST_JWK = {
+    **json.loads(RSAAlgorithm.to_jwk(TEST_KEY.public_key())),
+    'kid': TEST_KEY_ID,
+    'use': 'jwt-svid',
+}
 TEST_EXPIRY = timegm(
     (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=4)).utctimetuple()
 )
