@@ -201,6 +201,11 @@ The package supports authorization functions that restrict which authenticated p
 An authorization function runs only for a peer that has already been authenticated. Only a return value of `True`
 accepts the peer. Any other value, or an exception, rejects it.
 
+## Testing
+
+[Testing without SPIRE](https://github.com/HewlettPackard/py-spiffe/blob/main/docs/testing-without-spire.md) shows how
+to test your integration, including which peers it rejects, with `pytest` alone.
+
 ## Contributing
 
 We welcome contributions to the `spiffe-tls` package! Please see
