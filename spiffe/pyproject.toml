@@ -73,5 +73,5 @@ ignore = ["src/spiffe/_proto/workload_pb2_grpc.py"]
 typeCheckingMode = "standard"
 
 [tool.pytest.ini_options]
-addopts = ["--doctest-modules"]
+addopts = ["--doctest-modules", "--ignore=src/spiffe/_proto"]
 testpaths = ["tests"]

@@ -1,7 +1,8 @@
 # Examples
 
 The repo includes manual smoke tests exposed as `uv` entry points. They are not
-part of CI and are not production examples.
+production examples. The integration tests in CI check that each client gets a
+response from the server.
 
 Available commands:
 

@@ -1101,6 +1101,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "httpx" },
     { name = "mypy-protobuf" },
     { name = "testutils" },
     { name = "types-pyopenssl" },
@@ -1115,6 +1116,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "httpx", specifier = ">=0.28,<0.29" },
     { name = "mypy-protobuf", specifier = ">=5,<6" },
     { name = "testutils", editable = "testutils" },
     { name = "types-pyopenssl", specifier = ">=24.1,<25" },

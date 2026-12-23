@@ -38,13 +38,17 @@ To run one step at a time:
 | Command | What it does |
 | --- | --- |
 | `./dev format` | Formats the code |
-| `./dev lint` | Checks formatting, lint rules and types |
+| `./dev lint` | Checks formatting, lint rules, types and the links between files of the repository |
 | `./dev build` | Builds the packages into `dist/` |
-| `./dev test` | Runs the unit tests |
+| `./dev test` | Runs the unit tests and the examples in docstrings and package READMEs |
 | `./dev compile-proto` | Regenerates the gRPC code after a change to `workload.proto` |
 
 All of them except `compile-proto` accept package names, for example `./dev test spiffe`. CI tests Python 3.10 to 3.13.
 To use one of those versions, set `UV_PYTHON`, for example `UV_PYTHON=3.10 ./dev all`.
+
+The Python examples in the package READMEs run as tests, exactly as shown. When you add one, add a check for it to
+`CHECKS` in the package's `tests/unit/test_readme.py`; until then, `./dev test` fails. If the example needs an unreleased
+version, say so in it with a comment like `# Needs spiffe-tls 0.5.3 or later`.
 
 ## Integration tests
 
@@ -71,7 +75,8 @@ SPIRE keeps running, so repeat only the second command to run the tests again. W
 machine or container. To run the script again, start with a new one.
 
 To use a SPIRE agent you already run, set `SPIFFE_ENDPOINT_SOCKET` to its address and register the test process as a
-workload. The tests that check SVID hints are skipped without the script's registration entries.
+workload, along with the example programs, which the tests start as separate processes. The tests that check SVID hints
+are skipped without the script's registration entries.
 
 ## Open a pull request
 
@@ -119,3 +124,12 @@ doesn't check that the tag matches that version.
 
 - `spiffe-v<version>` publishes `spiffe`.
 - `spiffe-tls-v<version>` publishes `spiffe-tls`.
+
+After publishing, run the README examples with the packages on PyPI:
+
+```bash
+./dev test-published
+```
+
+It installs them in a temporary environment. Check that it lists the new version, which can take a few minutes to
+appear. Examples that say they need a later version are skipped.

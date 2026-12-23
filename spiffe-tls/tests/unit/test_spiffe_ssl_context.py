@@ -15,6 +15,9 @@ under the License.
 """
 
 import ssl
+import inspect
+import textwrap
+from pathlib import Path
 from typing import Tuple
 from unittest.mock import PropertyMock, MagicMock, patch
 
@@ -27,6 +30,7 @@ from spiffe.workloadapi.x509_context import X509Context
 from spiffetls import SpiffeSSLContext
 from testutils.certs import TEST_BUNDLE_CERTS_DIR
 from testutils.certs import TEST_CERTS_DIR
+from testutils.readme import python_blocks
 
 
 @pytest.fixture
@@ -214,3 +218,13 @@ def test_spiffe_ssl_context_set_alpn_protocols(
     # Should not raise an exception
     ctx.set_alpn_protocols(["h2", "http/1.1"])
     ctx.set_alpn_protocols([b"h2", b"http/1.1"])
+
+
+def test_docstring_example_is_the_readme_example() -> None:
+    """test_readme.py runs the README block, so the copy in the docstring has to be the same."""
+    blocks = python_blocks(Path(__file__).parents[2] / 'README.md')
+    # Without the comment that is its title in the README.
+    _, _, example = blocks['Using with Standard HTTP Libraries'].code.partition('\n')
+    docstring = inspect.getdoc(SpiffeSSLContext) or ''
+
+    assert docstring.partition('Example:\n')[2] == textwrap.indent(example, '    ').rstrip()
