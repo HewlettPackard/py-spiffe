@@ -30,8 +30,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-CORPUS_TAG = "v0.5.0"
-CORPUS_COMMIT = "e627b1bc31ef7cb9d0b07becff1aa1d74dad31a5"
+CORPUS_TAG = "v0.6.0"
+CORPUS_COMMIT = "337afeb7577a1da553b61563778fa5824d1e2826"
 MANIFEST_PATH = Path(__file__).parent / "conformance" / "bundle-selection.json"
 MANIFEST_SHA256 = "c0116ecd288cc62745c6077e5f95658c58d5c16822dfe1ceac124f93d180a98f"
 
