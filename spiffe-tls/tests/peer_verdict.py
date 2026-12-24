@@ -91,12 +91,13 @@ def _verification_failed(error: Optional[BaseException]) -> bool:
     """Whether this side's handshake failed because it refused the peer's certificate.
 
     An alert received from the peer, an I/O failure and a timeout have another
-    reason or another type.
+    reason or another type. OpenSSL reports the reason last, after the errors that led
+    to it, such as those of a signature that doesn't verify.
     """
     if type(error) is not SSL.Error:
         return False
     openssl_errors = cast("List[Tuple[str, str, str]]", error.args[0])
-    return [reason for _, _, reason in openssl_errors] == ["certificate verify failed"]
+    return [reason for _, _, reason in openssl_errors][-1:] == ["certificate verify failed"]
 
 
 @dataclass
