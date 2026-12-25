@@ -41,6 +41,9 @@ This module provides an implementation of an X.509 Source.
 class X509Source:
     """Source of X509-SVIDs and X.509 bundles maintained via the Workload API.
 
+    A source inherited after a fork stops receiving updates. Its methods, including is_closed() and close(),
+    can block indefinitely. Create a new source in each worker.
+
     Ownership of returned objects: the accessors (get_x509_context, get_bundle_for_trust_domain and the
     deprecated svid and bundles) return the source's own X509Svid and X509Bundle objects, not copies.
     X509Bundle.add_authority and remove_authority change the bundle for every holder, including the

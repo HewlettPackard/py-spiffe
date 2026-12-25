@@ -173,6 +173,10 @@ later, `listen` has already created a connection from that context when it retur
 ALPN protocols, options and TLS versions) to every new context, so use it for those settings. It has no ALPN selection
 callback and no `authorize_fn`.
 
+In a process forked after the `X509Source` was created, for example by a preforking server, the source doesn't update.
+New connections keep using the old SVID and bundles, or block indefinitely, even with a `timeout`.
+[Create the source in the process that uses it](https://github.com/HewlettPackard/py-spiffe/blob/main/spiffe/README.md#preforking-servers-and-multiprocessing).
+
 `create_ssl_context` is deprecated: it emits a `FutureWarning` and will be removed in a future release. It returns one
 context that is updated in place when the source changes, and pyOpenSSL 26.2 and later refuse to change a context once
 a connection has been created from it. With those versions, the `X509Source` still takes each update and returns the

@@ -45,6 +45,9 @@ class JwtSource:
     """
     JWTSource acts as a source for JWT-SVIDs and JWT bundles, automatically maintained through
     updates from the Workload API.
+
+    A source inherited after a fork stops receiving updates. Its methods, including is_closed() and close(),
+    can block indefinitely. Create a new source in each worker.
     """
 
     def __init__(
