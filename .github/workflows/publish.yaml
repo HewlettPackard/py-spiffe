@@ -3,36 +3,127 @@ name: Publish to PyPI
 on:
   push:
     tags:
-      - 'spiffe-*'
-      - 'spiffe-tls-*'
+      - 'spiffe-v*'
+      - 'spiffe-tls-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: >-
+          Tag to try, for example spiffe-v0.4.3. It doesn't have to exist. Runs everything except
+          the upload. Select main: a commit that isn't in main fails.
+        required: true
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
-  publish:
+  check-tag:
+    name: Check the tag
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      package: ${{ steps.check.outputs.package }}
     env:
-      UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
+      UV_LOCKED: 1
+
     steps:
       - name: Checkout repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          # To see whether the commit is in main.
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          enable-cache: true
+          enable-cache: false
+
+      - name: Check the package, version and commit
+        id: check
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          package=$(./dev check-tag "$TAG")
+          echo "package=$package" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: check-tag
+    uses: ./.github/workflows/build.yaml
+
+  package:
+    name: Build and test the files
+    needs: check-tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      sha256sums: ${{ steps.build.outputs.sha256sums }}
+    env:
+      UV_LOCKED: 1
+      PACKAGE: ${{ needs.check-tag.outputs.package }}
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
 
       - name: Install Python
         run: uv python install 3.10
 
-      # Conditional step for spiffe module
-      - name: Publish spiffe
-        if: startsWith(github.ref, 'refs/tags/spiffe-') && !startsWith(github.ref, 'refs/tags/spiffe-tls-')
+      - name: Build the files
+        id: build
         run: |
-          uv build --package spiffe
-          uv publish dist/spiffe-*
+          ./dev build-release "$PACKAGE" release
+          sums=$(cd release && sha256sum -- *)
+          echo "$sums"
+          printf 'sha256sums<<EOF\n%s\nEOF\n' "$sums" >> "$GITHUB_OUTPUT"
 
-      # Conditional step for spiffe-tls module
-      - name: Publish spiffe-tls
-        if: startsWith(github.ref, 'refs/tags/spiffe-tls-')
+      - name: Test the files
+        run: ./dev test-release "$PACKAGE" release
+
+      - name: Keep the files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  # Only the upload step gets the PyPI token. The job runs no code of this repository.
+  publish:
+    name: Publish (uploads only for a pushed tag)
+    needs: [check-tag, build, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Get the files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release/
+
+      - name: Check that they are the tested files
+        env:
+          SHA256SUMS: ${{ needs.package.outputs.sha256sums }}
         run: |
-          uv build --package spiffe-tls
-          uv publish dist/spiffe_tls-*
+          cd release
+          diff <(echo "$SHA256SUMS") <(sha256sum -- *)
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Upload to PyPI
+        if: github.event_name == 'push'
+        env:
+          UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
+        run: uv publish release/*

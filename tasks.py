@@ -36,7 +36,7 @@ GRPCIO_TOOLS_VERSION = "1.78.0"
 MYPY_PROTOBUF_VERSION = "5.0.0"
 # A Python version that the pinned generators have wheels for.
 GENERATOR_PYTHON_VERSION = "3.13"
-ROOT_LINT_TARGETS = ("tasks.py",)
+ROOT_LINT_TARGETS = ("tasks.py", "tests")
 COPYRIGHT_PREFIX = '"""\n(C) Copyright 2021 Hewlett Packard Enterprise Development LP\n'
 COPYRIGHT_TEXT = """\"\"\"
 (C) Copyright 2021 Hewlett Packard Enterprise Development LP
@@ -203,8 +203,8 @@ def lint(args: argparse.Namespace) -> None:
     check_links()
     uv_run("ruff", "format", "--check", "--diff", *ROOT_LINT_TARGETS)
     uv_run("ruff", "check", *ROOT_LINT_TARGETS)
-    uv_run("mypy", *ROOT_LINT_TARGETS)
-    uv_run("pyright", *ROOT_LINT_TARGETS)
+    uv_run("--group", "test", "mypy", *ROOT_LINT_TARGETS)
+    uv_run("--group", "test", "pyright", *ROOT_LINT_TARGETS)
     for package in selected_packages(args.packages):
         run_uv_package(
             package,
@@ -235,6 +235,8 @@ def build(args: argparse.Namespace) -> None:
 
 
 def test(args: argparse.Namespace) -> None:
+    if not args.packages:
+        uv_run("--group", "test", "python", "-m", "pytest", "tests")
     for package in selected_packages(args.packages):
         if not package.has_unit_tests:
             print(f"{package.name}: no automated tests")
@@ -367,20 +369,95 @@ def test_wheels(wheels: Mapping[str, Path], constraints: Path) -> None:
 def test_artifacts(_: argparse.Namespace) -> None:
     with tempfile.TemporaryDirectory(prefix="py-spiffe-artifacts-") as temporary:
         directory = Path(temporary)
-        # The versions of uv.lock, so that a new release of a dependency can't fail the build.
-        constraints = directory / "constraints.txt"
-        uv(
-            "export",
-            "--quiet",
-            "--all-packages",
-            "--all-groups",
-            "--no-emit-workspace",
-            "--no-hashes",
-            "--output-file",
-            str(constraints),
-        )
+        constraints = export_constraints(directory)
         wheels = {package.name: build_wheel(package, directory) for package in PYPI_PACKAGES}
         test_wheels(wheels, constraints)
+
+
+def export_constraints(directory: Path) -> Path:
+    # The versions of uv.lock, so that a new release of a dependency can't fail the build.
+    constraints = directory / "constraints.txt"
+    uv(
+        "export",
+        "--quiet",
+        "--all-packages",
+        "--all-groups",
+        "--no-emit-workspace",
+        "--no-hashes",
+        "--output-file",
+        str(constraints),
+    )
+    return constraints
+
+
+def package_version(package: PackageTasks) -> str:
+    return capture(("uv", "version", "--short", "--package", package.name)).strip()
+
+
+def check_tag(args: argparse.Namespace) -> None:
+    """Checks that the tag fits the checked-out commit. Prints the name of its package."""
+    tags = {
+        f"{package.name}-v{package_version(package)}": package for package in PYPI_PACKAGES
+    }
+    if args.tag not in tags:
+        raise SystemExit(f"{args.tag!r} doesn't fit this commit; expected {' or '.join(tags)}")
+    merged = subprocess.run(
+        ("git", "merge-base", "--is-ancestor", "HEAD", args.main), cwd=ROOT
+    )
+    if merged.returncode != 0:
+        raise SystemExit(f"this commit isn't in {args.main}")
+    print(tags[args.tag].name)
+
+
+def build_release(args: argparse.Namespace) -> None:
+    with tempfile.TemporaryDirectory(prefix="py-spiffe-release-") as temporary:
+        wheel = build_wheel(PACKAGES[args.package], Path(temporary))
+        # Fails if the directory exists, so it can't add to older files.
+        shutil.copytree(
+            wheel.parent, args.directory, ignore=shutil.ignore_patterns(".gitignore")
+        )
+
+
+def test_lowest_spiffe(wheel: Path, constraints: Path) -> None:
+    """Tests a spiffe-tls wheel with the lowest spiffe on PyPI that it accepts."""
+    print("spiffe-tls: testing with the lowest spiffe on PyPI that it accepts", flush=True)
+    package = PACKAGES["spiffe-tls"]
+    modules = check_wheel_files(package, wheel)
+    with tempfile.TemporaryDirectory(prefix="py-spiffe-release-") as environment:
+        uv("venv", "--quiet", environment)
+        install(
+            environment,
+            "--constraints",
+            str(constraints),
+            "--resolution",
+            "lowest-direct",
+            "--refresh-package",
+            "spiffe",
+            "spiffe",
+            str(wheel),
+        )
+        imports = "\n".join(f"import {module}" for module in modules)
+        subprocess.run(
+            (f"{environment}/bin/python", "-I", "-c", imports), cwd=environment, check=True
+        )
+        install(environment, "--constraints", str(constraints), *README_TEST_REQUIREMENTS)
+        run_readme_tests(package, environment)
+
+
+def test_release(args: argparse.Namespace) -> None:
+    (released,) = args.directory.resolve().glob("*.whl")
+    with tempfile.TemporaryDirectory(prefix="py-spiffe-release-") as temporary:
+        directory = Path(temporary)
+        constraints = export_constraints(directory)
+        wheels = {
+            package.name: released
+            if package.name == args.package
+            else build_wheel(package, directory)
+            for package in PYPI_PACKAGES
+        }
+        test_wheels(wheels, constraints)
+        if args.package == "spiffe-tls":
+            test_lowest_spiffe(released, constraints)
 
 
 def compile_proto(_: argparse.Namespace) -> None:
@@ -493,6 +570,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="Build the wheels, import their modules and run the README tests with them",
     )
     artifacts_parser.set_defaults(func=test_artifacts)
+
+    check_tag_parser = subparsers.add_parser(
+        "check-tag",
+        help="Check that a release tag names a package and version of this commit",
+    )
+    check_tag_parser.add_argument("tag")
+    check_tag_parser.add_argument(
+        "--main",
+        default="origin/main",
+        help="Branch that has to contain the commit (default: %(default)s)",
+    )
+    check_tag_parser.set_defaults(func=check_tag)
+
+    pypi_package_names = [package.name for package in PYPI_PACKAGES]
+    build_release_parser = subparsers.add_parser(
+        "build-release",
+        help="Build the files of a release into a new directory",
+    )
+    build_release_parser.add_argument("package", choices=pypi_package_names)
+    build_release_parser.add_argument("directory", type=Path)
+    build_release_parser.set_defaults(func=build_release)
+
+    test_release_parser = subparsers.add_parser(
+        "test-release",
+        help="Test the files that build-release built",
+    )
+    test_release_parser.add_argument("package", choices=pypi_package_names)
+    test_release_parser.add_argument("directory", type=Path)
+    test_release_parser.set_defaults(func=test_release)
 
     all_parser = subparsers.add_parser("all", help="Run lint, build, and unit tests")
     add_package_argument(all_parser)

@@ -126,11 +126,34 @@ classes and functions, and put types in the signatures, not in the docstrings.
 
 ## Releases
 
-For maintainers: pushing a tag publishes a package to PyPI, with the version in its `pyproject.toml`. The workflow
-doesn't check that the tag matches that version.
+For maintainers: pushing a tag publishes a package to PyPI. The tag is `spiffe-v<version>` or `spiffe-tls-v<version>`,
+with the version in the package's `pyproject.toml`, on a commit that is in `main`. A tag without `-v` starts nothing.
 
-- `spiffe-v<version>` publishes `spiffe`.
-- `spiffe-tls-v<version>` publishes `spiffe-tls`.
+If both packages need a release, publish `spiffe` first when `spiffe-tls` requires the new version.
+
+The [Publish to PyPI](https://github.com/HewlettPackard/py-spiffe/actions/workflows/publish.yaml) workflow:
+
+1. checks the tag
+2. runs the Build workflow, builds the package and tests its wheel, for `spiffe-tls` also with the lowest `spiffe` on
+   PyPI that it accepts
+3. uploads those same files, only if everything before passed
+
+Only tag a commit that contains this workflow. GitHub runs the workflow of the tagged commit, and older commits publish
+without these checks.
+
+Try it before you push the tag: run the workflow by hand on `main`, with the tag you plan to push. It runs everything
+except the upload. To check only the tag, check out the commit you'll tag and run `./dev check-tag <tag>`. It compares
+with `origin/main`; if `origin` is your fork, add `--main upstream/main`.
+
+If a job fails after you pushed the tag:
+
+- If the code and the tag are right, for example after a network error, a failed upload or a `spiffe` release that wasn't
+  on PyPI yet, use "Re-run failed jobs". After a failed upload, it retries with the same files, even if one of them is
+  already on PyPI. Don't use "Re-run all jobs": it builds new files, and PyPI rejects them if it already has one of the
+  first ones.
+- If the code or the tag is wrong and nothing was uploaded, delete the tag, merge the fix and push the tag on the new
+  commit.
+- A new version is needed only if the files have to change and PyPI already has one of that version.
 
 After publishing, run the README examples and the testing guide with the packages on PyPI:
 
