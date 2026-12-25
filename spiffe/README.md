@@ -152,6 +152,44 @@ and for an unreachable agent. Authorize the SPIFFE ID it returns in the same way
 
 `JwtSvid.parse_insecure` doesn't check the signature, so don't use it to accept a caller.
 
+### Preforking servers and `multiprocessing`
+
+A source inherited after a fork stops receiving updates, because its background thread runs only in the parent. Its
+methods, including `is_closed()` and `close()`, can block indefinitely. Create a new source in each worker.
+
+By default, Gunicorn loads the application in each worker, so the application can create the source when it's imported.
+With `--preload`, Gunicorn loads the application before it forks. Create the source in a
+[`post_fork`](https://gunicorn.org/reference/settings/#post_fork) hook instead:
+
+```python
+# gunicorn.conf.py, for an application in myapp.py that sets source = None and uses myapp.source
+import myapp
+from spiffe import X509Source
+
+
+def post_fork(server, worker):
+    myapp.source = X509Source(timeout_in_seconds=30)
+
+
+def worker_exit(server, worker):
+    if myapp.source is not None:
+        myapp.source.close()
+```
+
+uWSGI loads the application before it forks. Either set `lazy-apps` and create the source when the application is
+imported, or leave it unset and create the source in a function decorated with
+[`@postfork`](https://uwsgi-docs.readthedocs.io/en/latest/PythonDecorators.html) from `uwsgidecorators`. Before uWSGI
+2.0.27, also set `enable-threads`. Without it, the source may not update.
+
+With `multiprocessing`, create the source in the function that the new process runs, or in the `initializer` of a
+`Pool`, whatever the
+[start method](https://docs.python.org/3/library/multiprocessing.html#contexts-and-start-methods). With `fork`, the new
+process inherits all sources of its parent. With `forkserver`, it can inherit a source that the main script creates
+outside its `if __name__ == '__main__':` block.
+
+Create each `WorkloadApiClient` after the fork too. One that made a call before it can block in the same way, because of
+[how gRPC handles forks](https://github.com/grpc/grpc/blob/master/doc/fork_support.md).
+
 ### WorkloadApiClient
 
 `WorkloadApiClient` calls the Workload API directly and keeps nothing current:

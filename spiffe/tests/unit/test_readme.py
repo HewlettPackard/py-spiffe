@@ -18,9 +18,11 @@ under the License.
 # process.
 
 import io
+import sys
 from collections.abc import Callable
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import patch
 
 import pytest
@@ -86,6 +88,21 @@ def check_validate_token(block: Block) -> None:
             assert printed(block) == output
 
 
+def check_gunicorn_config(block: Block) -> None:
+    myapp = ModuleType('myapp')
+    setattr(myapp, 'source', None)
+    with patch.dict(sys.modules, myapp=myapp):
+        hooks = block.run()
+    # Gunicorn also calls worker_exit when post_fork raised.
+    hooks['worker_exit'](None, None)
+
+    hooks['post_fork'](None, None)
+    source = getattr(myapp, 'source')
+    assert str(source.get_x509_context().default_svid.spiffe_id) == EXTERNAL_ID
+    hooks['worker_exit'](None, None)
+    assert source.is_closed()
+
+
 def check_client(block: Block) -> None:
     assert printed(block) == f'SPIFFE ID: {EXTERNAL_ID}\nSPIFFE ID: {WORKLOAD_ID}\n'
 
@@ -103,6 +120,7 @@ CHECKS: dict[str, Callable[[Block], None]] = {
     'X509Source (2)': check_svid_picker,
     'JwtSource': check_jwt_source,
     'Validate a token you receive': check_validate_token,
+    'Preforking servers and `multiprocessing`': check_gunicorn_config,
     'WorkloadApiClient': check_client,
     'WorkloadApiClient (2)': check_hint,
 }

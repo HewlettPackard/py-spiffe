@@ -25,6 +25,10 @@
   [testing without SPIRE](https://github.com/HewlettPackard/py-spiffe/blob/main/docs/testing-without-spire.md):
   authorization rules, JWT-SVID validation, mTLS connections and SVID
   rotation, with `pytest` and a fake agent.
+- **Documentation:** An `X509Source` or `JwtSource` created before a
+  process forks never updates in the child and doesn't report it.
+  Create it in each process instead, as the README shows for
+  [preforking servers and `multiprocessing`](https://github.com/HewlettPackard/py-spiffe/blob/main/spiffe/README.md#preforking-servers-and-multiprocessing).
 
 ### Fixed
 - **JWT bundles:** `JwtBundle.parse` now accepts an empty `keys`
