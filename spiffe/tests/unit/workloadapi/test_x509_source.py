@@ -131,10 +131,9 @@ def test_x509_source_get_default_x509_svid(
 ) -> None:
     mock_client_return_multiple_svids(mocker, client)
 
-    x509_source = X509Source(client)
-
-    with pytest.warns(DeprecationWarning, match='X509Source.svid is deprecated'):
-        x509_svid = x509_source.svid
+    with X509Source(client) as x509_source:
+        with pytest.warns(DeprecationWarning, match='X509Source.svid is deprecated'):
+            x509_svid = x509_source.svid
     assert x509_svid.spiffe_id == SpiffeId('spiffe://example.org/service')
 
 
@@ -143,10 +142,9 @@ def test_x509_source_get_x509_svid_with_picker(
 ) -> None:
     mock_client_return_multiple_svids(mocker, client)
 
-    x509_source = X509Source(client, svid_picker=lambda svids: svids[1])
-
-    with pytest.warns(DeprecationWarning, match='X509Source.svid is deprecated'):
-        x509_svid = x509_source.svid
+    with X509Source(client, svid_picker=lambda svids: svids[1]) as x509_source:
+        with pytest.warns(DeprecationWarning, match='X509Source.svid is deprecated'):
+            x509_svid = x509_source.svid
     assert x509_svid.spiffe_id == SpiffeId('spiffe://example.org/service2')
 
 
@@ -186,8 +184,8 @@ def test_x509_source_picker_selects_svid_by_hint(
                 return svid
         raise ValueError("no SVID with hint 'external'")
 
-    x509_source = X509Source(client, svid_picker=pick_external)
-    default_svid = x509_source.get_x509_context().default_svid
+    with X509Source(client, svid_picker=pick_external) as x509_source:
+        default_svid = x509_source.get_x509_context().default_svid
 
     assert received_hints == ['internal', 'external']
     assert default_svid.spiffe_id == SpiffeId('spiffe://example.org/service2')
@@ -255,8 +253,8 @@ def test_x509_source_get_x509_context(
 ) -> None:
     mock_client_return_multiple_svids(mocker, client)
 
-    x509_source = X509Source(client)
-    x509_context = x509_source.get_x509_context()
+    with X509Source(client) as x509_source:
+        x509_context = x509_source.get_x509_context()
 
     assert x509_context.default_svid.spiffe_id == SpiffeId('spiffe://example.org/service')
     assert {bundle.trust_domain for bundle in x509_context.x509_bundle_set.bundles} == {
@@ -333,17 +331,16 @@ def test_x509_source_get_bundle_for_trust_domain(
 ) -> None:
     mock_client_return_multiple_svids(mocker, client)
 
-    x509_source = X509Source(client)
+    with X509Source(client) as x509_source:
+        bundle = x509_source.get_bundle_for_trust_domain(TrustDomain('example.org'))
+        assert bundle is not None
+        assert bundle.trust_domain == TrustDomain('example.org')
+        assert len(bundle.x509_authorities) == 1
 
-    bundle = x509_source.get_bundle_for_trust_domain(TrustDomain('example.org'))
-    assert bundle is not None
-    assert bundle.trust_domain == TrustDomain('example.org')
-    assert len(bundle.x509_authorities) == 1
-
-    bundle = x509_source.get_bundle_for_trust_domain(TrustDomain('domain.test'))
-    assert bundle is not None
-    assert bundle.trust_domain == TrustDomain('domain.test')
-    assert len(bundle.x509_authorities) == 1
+        bundle = x509_source.get_bundle_for_trust_domain(TrustDomain('domain.test'))
+        assert bundle is not None
+        assert bundle.trust_domain == TrustDomain('domain.test')
+        assert len(bundle.x509_authorities) == 1
 
 
 def test_x509_source_is_closed_get_svid(
@@ -376,42 +373,39 @@ def test_x509_source_is_closed_get_x509_context(
     assert str(err.value) == 'X.509 Source error: Cannot get X.509 context: source is closed'
 
 
-def test_x509_source_subscription_and_unsubscription_behavior(
-    mocker: MockerFixture, client: WorkloadApiClient
-) -> None:
+def test_x509_source_subscription_and_unsubscription_behavior(mocker: MockerFixture) -> None:
     # Prepare mock callback
     mock_callback = mocker.MagicMock()
 
-    # Prepare the X509Source
-    mock_client_return_multiple_svids(mocker, client)
-    x509_source = X509Source(client)
+    # Prepare the X509Source, with a client that sends nothing after the first update
+    client = _FakeX509Client(_FakeCancelHandler(), x509_context=make_x509_context())
+    with X509Source(cast(WorkloadApiClient, client)) as x509_source:
+        # Subscribe the mock callback to X509Source updates
+        x509_source.subscribe_for_updates(mock_callback)
 
-    # Subscribe the mock callback to X509Source updates
-    x509_source.subscribe_for_updates(mock_callback)
+        # Prepare mock X509Context data
+        svid = X509Svid.parse_raw(CHAIN1, KEY1)
+        bundle = X509Bundle.parse_raw(TrustDomain("example.org"), BUNDLE)
+        bundle_set = X509BundleSet.of([bundle])
+        x509_context = X509Context([svid], bundle_set)
 
-    # Prepare mock X509Context data
-    svid = X509Svid.parse_raw(CHAIN1, KEY1)
-    bundle = X509Bundle.parse_raw(TrustDomain("example.org"), BUNDLE)
-    bundle_set = X509BundleSet.of([bundle])
-    x509_context = X509Context([svid], bundle_set)
+        # Trigger notification updating the source
+        x509_source._set_context(x509_context)
 
-    # Trigger notification updating the source
-    x509_source._set_context(x509_context)
+        # Verify that the mock callback was called
+        mock_callback.assert_called_once_with()
 
-    # Verify that the mock callback was called
-    mock_callback.assert_called_once_with()
+        # Unsubscribe the mock callback
+        x509_source.unsubscribe_for_updates(mock_callback)
 
-    # Unsubscribe the mock callback
-    x509_source.unsubscribe_for_updates(mock_callback)
+        # Reset mock to clear the call history
+        mock_callback.reset_mock()
 
-    # Reset mock to clear the call history
-    mock_callback.reset_mock()
+        # Trigger notification again
+        x509_source._set_context(x509_context)
 
-    # Trigger notification again
-    x509_source._set_context(x509_context)
-
-    # Verify that the mock callback wasn't called this time
-    mock_callback.assert_not_called()
+        # Verify that the mock callback wasn't called this time
+        mock_callback.assert_not_called()
 
 
 def test_x509_source_is_closed_get_bundle(
@@ -472,9 +466,9 @@ def test_x509_source_bundles_returns_frozenset(
     """Test that bundles property returns frozenset."""
     mock_client_return_multiple_svids(mocker, client)
 
-    x509_source = X509Source(client)
-    with pytest.warns(DeprecationWarning, match='X509Source.bundles is deprecated'):
-        bundles = x509_source.bundles
+    with X509Source(client) as x509_source:
+        with pytest.warns(DeprecationWarning, match='X509Source.bundles is deprecated'):
+            bundles = x509_source.bundles
 
     # Should return frozenset
     assert isinstance(bundles, frozenset)
@@ -486,8 +480,7 @@ def test_x509_source_unsubscribe_missing_callback(
     """Test that unsubscribe handles missing callback gracefully."""
     mock_client_return_multiple_svids(mocker, client)
 
-    x509_source = X509Source(client)
-
-    # Unsubscribe a callback that was never subscribed - should not raise
-    callback = mocker.MagicMock()
-    x509_source.unsubscribe_for_updates(callback)  # Should not raise ValueError
+    with X509Source(client) as x509_source:
+        # Unsubscribe a callback that was never subscribed - should not raise
+        callback = mocker.MagicMock()
+        x509_source.unsubscribe_for_updates(callback)  # Should not raise ValueError
