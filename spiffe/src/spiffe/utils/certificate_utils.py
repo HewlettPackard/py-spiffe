@@ -68,6 +68,8 @@ def parse_pem_certificates(pem_bytes: bytes) -> List[Certificate]:
             x509.load_pem_x509_certificate(x509_cert.as_bytes(), default_backend())
             for x509_cert in parsed_certs
         ]
+    except MemoryError:
+        raise
     except Exception as err:
         raise ParseCertificateError('Unable to parse PEM X.509 certificate') from err
 
@@ -93,6 +95,8 @@ def parse_der_certificates(der_bytes: bytes) -> List[Certificate]:
             cert, remaining_data = decode(remaining_data, Pyasn1Certificate())
             result.append(x509.load_der_x509_certificate(encode(cert)))
         return result
+    except MemoryError:
+        raise
     except Exception as err:
         raise ParseCertificateError('Unable to parse DER X.509 certificate') from err
 
@@ -235,6 +239,8 @@ def parse_der_private_key(der_bytes: bytes) -> PRIVATE_KEY_TYPES:
     """
     try:
         return load_der_private_key(der_bytes, None, None)
+    except MemoryError:
+        raise
     except Exception as err:
         raise ParsePrivateKeyError(str(err)) from err
 
@@ -253,6 +259,8 @@ def parse_pem_private_key(pem_bytes: bytes) -> PRIVATE_KEY_TYPES:
     """
     try:
         return load_pem_private_key(pem_bytes, None, None)
+    except MemoryError:
+        raise
     except Exception as err:
         raise ParsePrivateKeyError(str(err)) from err
 

@@ -31,6 +31,7 @@ import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, padding
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+from jwt.algorithms import RSAAlgorithm
 
 from spiffe.bundle.jwt_bundle.errors import AuthorityNotFoundError
 from spiffe.bundle.jwt_bundle.jwt_bundle import JwtBundle
@@ -535,3 +536,42 @@ def test_parse_insecure_accepts_empty_signature() -> None:
     token = f'{header}.{payload}.'
 
     assert JwtSvid.parse_insecure(token, AUDIENCE).token == token
+
+
+_EC_PRIVATE_KEY = ec.derive_private_key(7, ec.SECP256R1())
+
+
+# That JwtBundle.parse makes these keys authorities is current behavior; not a decided contract.
+@pytest.mark.parametrize('alg', ['RS256', 'PS256', 'ES256'])
+@pytest.mark.parametrize(
+    'jwk',
+    [
+        pytest.param({'kty': 'oct', 'k': 'c2VjcmV0'}, id='symmetric key'),
+        pytest.param(json.loads(RSAAlgorithm.to_jwk(TEST_KEY)), id='private RSA key'),
+        pytest.param(
+            {
+                'kty': 'EC',
+                'crv': 'P-256',
+                **{
+                    name: _encode(number.to_bytes(32, 'big'))
+                    for name, number in (
+                        ('x', _EC_PRIVATE_KEY.public_key().public_numbers().x),
+                        ('y', _EC_PRIVATE_KEY.public_key().public_numbers().y),
+                        ('d', 7),
+                    )
+                },
+            },
+            id='private EC key',
+        ),
+    ],
+)
+def test_parse_and_validate_rejects_the_kid_of_a_key_that_is_not_public(
+    jwk: Dict[str, object], alg: str
+) -> None:
+    bundle = JwtBundle.parse(
+        TEST_TRUST_DOMAIN, json.dumps({'keys': [{**jwk, 'kid': TEST_KEY_ID}]}).encode()
+    )
+    assert bundle.get_jwt_authority(TEST_KEY_ID)
+
+    with pytest.raises(InvalidTokenError, match='is not a public key'):
+        JwtSvid.parse_and_validate(_token(CLAIMS, {**HEADER, 'alg': alg}), bundle, AUDIENCE)

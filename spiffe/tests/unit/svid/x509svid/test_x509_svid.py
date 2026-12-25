@@ -48,6 +48,7 @@ from spiffe.svid.x509_svid import (
     _validate_leaf_certificate,
     _validate_intermediate_certificate,
 )
+from spiffe.utils.certificate_utils import parse_der_certificates, parse_der_private_key
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
 from testutils.certs import TEST_CERTS_DIR
@@ -873,6 +874,132 @@ def test_parse_raw_rejects_non_ascii_uri_san() -> None:
     with pytest.raises(SpiffeIdError) as exc:
         X509Svid.parse_raw(cert_der, key_der)
     assert isinstance(exc.value.__context__, TrustDomainError)
+
+
+def _der_chain_with_extension(value: bytes, *, ca: bool, oid: str) -> tuple[bytes, bytes]:
+    """
+    Returns a DER chain and DER key. The leaf (or an intermediate, if ca) has an
+    additional extension with this OID and value.
+    """
+    leaf, key = _make_cert(uri_sans=['spiffe://example.org/service'], dns_sans=[])
+    # The builder refuses a second extension with the same OID, so replace the OID of the
+    # basic constraints afterwards. Parsing doesn't check the signature.
+    duplicate = oid == ExtensionOID.BASIC_CONSTRAINTS.dotted_string
+    placeholder = ObjectIdentifier('2.5.29.127' if duplicate else oid)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(leaf.subject)
+        .issuer_name(leaf.issuer)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(hours=1))
+        .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+        .add_extension(x509.UnrecognizedExtension(placeholder, value), critical=False)
+    )
+    certificate = builder.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.DER)
+    if duplicate:
+        assert certificate.count(b'\x06\x03\x55\x1d\x7f') == 1
+        certificate = certificate.replace(b'\x06\x03\x55\x1d\x7f', b'\x06\x03\x55\x1d\x13')
+    key_der = key.private_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    if ca:
+        return leaf.public_bytes(serialization.Encoding.DER) + certificate, key_der
+    return certificate, key_der
+
+
+@pytest.mark.parametrize(
+    'oid, value, cause',
+    [
+        pytest.param('2.5.29.17', b'not ASN.1', ValueError, id='malformed SAN'),
+        pytest.param(
+            '2.5.29.17',
+            b'\x30\x02\xa3\x00',
+            x509.UnsupportedGeneralNameType,
+            id='SAN with an x400Address',
+        ),
+        pytest.param('2.5.29.19', b'\x30\x00', x509.DuplicateExtension, id='duplicate'),
+        pytest.param(
+            '2.5.29.30',
+            bytes.fromhex('300aa008300687047f000001'),
+            TypeError,
+            id='name constraint with an address without a mask',
+        ),
+        pytest.param('1.3.6.1.5.5.7.1.24', b'\x30\x00', TypeError, id='no TLS features'),
+        pytest.param(
+            '1.3.6.1.5.5.7.1.24',
+            bytes.fromhex('3003020107'),
+            # Depends on the version of cryptography.
+            (KeyError, ValueError),
+            id='unknown TLS feature',
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    'ca, expected',
+    [(False, InvalidLeafCertificateError), (True, InvalidIntermediateCertificateError)],
+)
+def test_parse_rejects_extensions_that_cannot_be_parsed(
+    oid: str,
+    value: bytes,
+    cause: type[Exception] | tuple[type[Exception], ...],
+    ca: bool,
+    expected: type[Exception],
+) -> None:
+    chain, key = _der_chain_with_extension(value, ca=ca, oid=oid)
+    chain_pem = b''.join(
+        cert.public_bytes(serialization.Encoding.PEM) for cert in parse_der_certificates(chain)
+    )
+    key_pem = parse_der_private_key(key).private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+
+    with pytest.raises(expected, match='extensions cannot be parsed') as raw_error:
+        X509Svid.parse_raw(chain, key)
+    with pytest.raises(expected, match='extensions cannot be parsed') as pem_error:
+        X509Svid.parse(chain_pem, key_pem)
+
+    assert isinstance(raw_error.value.__cause__, cause)
+    assert isinstance(pem_error.value.__cause__, cause)
+
+
+def test_parse_extensions_does_not_convert_memory_error(mocker: MockerFixture) -> None:
+    cert = mocker.Mock()
+    type(cert).extensions = mocker.PropertyMock(side_effect=MemoryError)
+
+    for validate in (_validate_leaf_certificate, _validate_intermediate_certificate):
+        with pytest.raises(MemoryError):
+            validate(cert)
+
+
+@pytest.mark.parametrize(
+    'function',
+    ['x509.load_pem_x509_certificate', 'load_pem_private_key'],
+)
+def test_parse_does_not_convert_memory_error(function: str, mocker: MockerFixture) -> None:
+    chain, key = read_bytes('2-chain.pem'), read_bytes('2-key.pem')
+    mocker.patch(f'spiffe.utils.certificate_utils.{function}', side_effect=MemoryError)
+
+    with pytest.raises(MemoryError):
+        X509Svid.parse(chain, key)
+
+
+@pytest.mark.parametrize(
+    'function',
+    ['x509.load_der_x509_certificate', 'load_der_private_key'],
+)
+def test_parse_raw_does_not_convert_memory_error(function: str, mocker: MockerFixture) -> None:
+    chain, key = read_bytes('1-chain.der'), read_bytes('1-key.der')
+    mocker.patch(f'spiffe.utils.certificate_utils.{function}', side_effect=MemoryError)
+
+    with pytest.raises(MemoryError):
+        X509Svid.parse_raw(chain, key)
 
 
 # ---------------------------------------------------------------------

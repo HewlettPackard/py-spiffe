@@ -135,6 +135,8 @@ class X509Bundle(object):
 
         try:
             authorities = parse_pem_certificates(bundle_bytes)
+        except MemoryError:
+            raise
         except Exception as err:
             raise ParseX509BundleError(str(err)) from err
 
@@ -158,6 +160,8 @@ class X509Bundle(object):
 
         try:
             authorities = parse_der_certificates(bundle_bytes)
+        except MemoryError:
+            raise
         except Exception as err:
             raise ParseX509BundleError(str(err)) from err
 
