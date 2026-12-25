@@ -17,7 +17,6 @@ under the License.
 from __future__ import annotations
 
 from fractions import Fraction
-import logging
 import math
 import os
 import threading
@@ -38,6 +37,7 @@ from typing import (
 import grpc
 from grpc import StatusCode
 
+from spiffe._logging import ContainedLogger
 from spiffe.bundle.jwt_bundle.jwt_bundle import JwtBundle
 from spiffe.bundle.jwt_bundle.jwt_bundle_set import JwtBundleSet
 from spiffe.bundle.x509_bundle.x509_bundle import X509Bundle
@@ -71,7 +71,7 @@ This module provides a Workload API client.
 WORKLOAD_API_HEADER_KEY = 'workload.spiffe.io'
 WORKLOAD_API_HEADER_VALUE = 'true'
 
-_logger = logging.getLogger(__name__)
+_logger = ContainedLogger(__name__)
 
 # GRPC Error Codes that the client will not retry on:
 #  - INVALID_ARGUMENT is not retried according to the SPIFFE spec because the request is invalid
@@ -79,11 +79,17 @@ _logger = logging.getLogger(__name__)
 _NON_RETRYABLE_CODES = {grpc.StatusCode.CANCELLED, grpc.StatusCode.INVALID_ARGUMENT}
 
 _STREAM_ENDED_ERROR = 'Workload API stream ended unexpectedly'
+# How the log lines name it, where they name the gRPC status of an error.
+_STREAM_ENDED_CAUSE = 'ended without an error'
 
 # The errors grpcio raises for a call on a closed channel, from a streaming call and from a
 # blocking unary call.
 _CLOSED_CHANNEL_ERROR = 'Cannot invoke RPC: Channel closed!'
 _CLOSED_CHANNEL_UNARY_ERROR = 'Cannot invoke RPC on closed channel!'
+
+# What the update callback of a source returns once the source has closed, to end its watch. The
+# source may not have the handler that cancels the watch yet: it gets it after the watch starts.
+SOURCE_CLOSED = object()
 
 __all__ = ['WorkloadApiClient', 'RetryPolicy']
 
@@ -275,6 +281,46 @@ class StreamCancelHandler:
     def wait_cancelled(self, timeout: float) -> bool:
         """Waits until the handler is cancelled or timeout is reached."""
         return self._cancel_event.wait(timeout)
+
+
+class _WatchLog:
+    """Logs the outages and the end of one watch.
+
+    An outage starts when the stream fails or ends, and lasts until a response is accepted. Only the
+    first failure of each cause is a warning, because an outage can bring any number of retries.
+    """
+
+    def __init__(self, watched: str) -> None:
+        self._watched = watched
+        # The causes logged since the last accepted response.
+        self._causes: Set[str] = set()
+        self._ended = False
+
+    def stream_lost(self, cause: str) -> None:
+        if cause in self._causes:
+            _logger.debug('Workload API stream of %s lost again: %s', self._watched, cause)
+            return
+        self._causes.add(cause)
+        _logger.warning(
+            'Workload API stream of %s lost: %s. Repeats of this cause are logged at DEBUG',
+            self._watched,
+            cause,
+        )
+
+    def response_accepted(self) -> None:
+        if self._causes:
+            self._causes.clear()
+            _logger.info('Workload API stream of %s recovered', self._watched)
+
+    def watch_ended(self, cause: str) -> None:
+        if self._ended:
+            return
+        self._ended = True
+        _logger.error(
+            'Workload API watch of %s has ended, no further updates will arrive: %s',
+            self._watched,
+            cause,
+        )
 
 
 class WorkloadApiClient:
@@ -670,51 +716,17 @@ class WorkloadApiClient:
         on_success: Callable[[X509Context], None],
         on_error: Callable[[Exception], None],
     ) -> None:
-        while True:
-            if cancel_handler.is_cancelled():
-                break
-            try:
-                response_iterator = self._start_call(
-                    lambda: self._spiffe_workload_api_stub.FetchX509SVID(
-                        workload_pb2.X509SVIDRequest()
-                    )
-                )
-                cancel_handler.set_iterator(response_iterator)
-
-                for item in response_iterator:
-                    if cancel_handler.is_cancelled():
-                        break
-                    x509_context = self._process_x509_context(item)
-                    on_success(x509_context)
-                    if retry_handler:
-                        retry_handler.reset()
-
-                if not self._reconnect_after_stream_end(
-                    cancel_handler, retry_handler, on_error
-                ):
-                    break
-
-            except grpc.RpcError as grpc_err:
-                if cancel_handler.is_cancelled():
-                    break
-                if retry_handler is None or not retry_handler.should_retry(grpc_err.code()):
-                    on_error(WorkloadApiError(f"gRPC error: {str(grpc_err.code())}"))
-                    break
-
-                try:
-                    backoff = retry_handler.get_backoff()
-                    if cancel_handler.wait_cancelled(backoff):
-                        break
-                except Exception as err:
-                    if not cancel_handler.is_cancelled():
-                        on_error(WorkloadApiError(str(err)))
-                    break
-
-            except Exception as err:
-                if cancel_handler.is_cancelled():
-                    break
-                on_error(WorkloadApiError(str(err)))
-                break  # Exit on unexpected errors
+        self._watch(
+            'X.509 contexts',
+            lambda: self._spiffe_workload_api_stub.FetchX509SVID(
+                workload_pb2.X509SVIDRequest()
+            ),
+            self._process_x509_context,
+            cancel_handler,
+            retry_handler,
+            on_success,
+            on_error,
+        )
 
     def _watch_jwt_bundles_updates(
         self,
@@ -723,66 +735,110 @@ class WorkloadApiClient:
         on_success: Callable[[JwtBundleSet], None],
         on_error: Callable[[Exception], None],
     ) -> None:
+        self._watch(
+            'JWT bundles',
+            lambda: self._spiffe_workload_api_stub.FetchJWTBundles(
+                workload_pb2.JWTBundlesRequest()
+            ),
+            self._process_jwt_bundles,
+            cancel_handler,
+            retry_handler,
+            on_success,
+            on_error,
+        )
+
+    def _watch(
+        self,
+        watched: str,
+        start: Callable[[], _CancelableIterator[_TResponse]],
+        process: Callable[[_TResponse], _T],
+        cancel_handler: StreamCancelHandler,
+        retry_handler: Optional[RetryHandler],
+        on_success: Callable[[_T], object],
+        on_error: Callable[[Exception], None],
+    ) -> None:
+        watch_log = _WatchLog(watched)
+
+        # Closing the client ends its watches on purpose, so neither of these logs anything then.
+
+        def lose(cause: str) -> None:
+            if not self._closed:
+                watch_log.stream_lost(cause)
+
+        def end(cause: str, message: str) -> None:
+            # The message can hold text of the callbacks or of the response, so only on_error gets
+            # it. Read _closed before that call, which may close the client because of the error.
+            client_closed = self._closed
+            try:
+                on_error(WorkloadApiError(message))
+            finally:
+                # Log last: logging runs caller code.
+                if not client_closed:
+                    watch_log.watch_ended(cause)
+
         while True:
             if cancel_handler.is_cancelled():
                 break
             try:
-                response_iterator = self._start_call(
-                    lambda: self._spiffe_workload_api_stub.FetchJWTBundles(
-                        workload_pb2.JWTBundlesRequest()
-                    )
-                )
+                response_iterator = self._start_call(start)
                 cancel_handler.set_iterator(response_iterator)
 
                 for item in response_iterator:
                     if cancel_handler.is_cancelled():
                         break
-                    jwt_bundles = self._process_jwt_bundles(item)
-                    on_success(jwt_bundles)
+                    if on_success(process(item)) is SOURCE_CLOSED:
+                        cancel_handler.cancel()
+                        return
                     if retry_handler:
                         retry_handler.reset()
+                    if not cancel_handler.is_cancelled():
+                        watch_log.response_accepted()
 
                 if not self._reconnect_after_stream_end(
-                    cancel_handler, retry_handler, on_error
+                    cancel_handler, retry_handler, lose, end
                 ):
                     break
 
             except grpc.RpcError as grpc_err:
                 if cancel_handler.is_cancelled():
                     break
-                if retry_handler is None or not retry_handler.should_retry(grpc_err.code()):
-                    on_error(WorkloadApiError(f"gRPC error: {str(grpc_err.code())}"))
+                code = grpc_err.code()
+                if retry_handler is None or not retry_handler.should_retry(code):
+                    end(str(code), f"gRPC error: {code}")
                     break
 
+                lose(str(code))
                 try:
                     backoff = retry_handler.get_backoff()
                     if cancel_handler.wait_cancelled(backoff):
                         break
                 except Exception as err:
                     if not cancel_handler.is_cancelled():
-                        on_error(WorkloadApiError(str(err)))
+                        end(type(err).__name__, str(err))
                     break
 
             except Exception as err:
                 if cancel_handler.is_cancelled():
                     break
-                on_error(WorkloadApiError(str(err)))
+                end(type(err).__name__, str(err))
                 break  # Exit on unexpected errors
 
     @staticmethod
     def _reconnect_after_stream_end(
         cancel_handler: StreamCancelHandler,
         retry_handler: Optional[RetryHandler],
-        on_error: Callable[[Exception], None],
+        lose: Callable[[str], None],
+        end: Callable[[str, str], None],
     ) -> bool:
         if cancel_handler.is_cancelled():
             return False
 
         if retry_handler is None or not retry_handler.can_retry():
             if not cancel_handler.is_cancelled():
-                on_error(WorkloadApiError(_STREAM_ENDED_ERROR))
+                end(_STREAM_ENDED_CAUSE, _STREAM_ENDED_ERROR)
             return False
 
+        lose(_STREAM_ENDED_CAUSE)
         backoff = retry_handler.get_backoff()
         return not cancel_handler.wait_cancelled(backoff)
 
