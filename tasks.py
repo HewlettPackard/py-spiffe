@@ -19,11 +19,13 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import tempfile
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Mapping, Optional, Sequence
 
 
 ROOT = Path(__file__).resolve().parent
@@ -82,6 +84,13 @@ PACKAGES = {
 }
 PACKAGE_NAMES = tuple(PACKAGES)
 PYPI_PACKAGES = (PACKAGES["spiffe"], PACKAGES["spiffe-tls"])
+README_TEST_REQUIREMENTS = (
+    "httpx",
+    "pytest",
+    "pytest-mock",
+    "--editable",
+    str(ROOT / "testutils"),
+)
 MAIN_BRANCH_URL = "https://github.com/HewlettPackard/py-spiffe/blob/main/"
 
 
@@ -254,36 +263,124 @@ def integration(args: argparse.Namespace) -> None:
         )
 
 
+def install(environment: str, *args: str) -> None:
+    """Installs packages and lists their versions. Of the workspace, it only uses what args name."""
+    uv("pip", "install", "--python", environment, "--no-sources", *args)
+
+
+def run_readme_tests(
+    package: PackageTasks, environment: str, variables: Mapping[str, str] | None = None
+) -> None:
+    directory = ROOT / package.directory
+    tests = sorted(directory.glob("tests/unit/**/test_readme*.py"))
+    subprocess.run(
+        (f"{environment}/bin/pytest", "-rs", "-W", "ignore", *map(str, tests)),
+        cwd=directory,
+        env={**os.environ, **(variables or {})},
+        check=True,
+    )
+
+
 def test_published(_: argparse.Namespace) -> None:
     for package in PYPI_PACKAGES:
-        directory = ROOT / package.directory
-        tests = sorted(directory.glob("tests/unit/**/test_readme*.py"))
         with tempfile.TemporaryDirectory(prefix="py-spiffe-published-") as environment:
             uv("venv", "--quiet", environment)
-            # Lists the installed versions. Of these packages, only testutils comes from this
-            # repository.
-            uv(
-                "pip",
-                "install",
-                "--python",
+            install(
                 environment,
-                "--no-sources",
                 "--refresh-package",
                 "spiffe",
                 "--refresh-package",
                 "spiffe-tls",
                 package.name,
-                "httpx",
-                "pytest",
-                "--editable",
-                str(ROOT / "testutils"),
+                *README_TEST_REQUIREMENTS,
             )
-            subprocess.run(
-                (f"{environment}/bin/pytest", "-rs", "-W", "ignore", *map(str, tests)),
-                cwd=directory,
-                env={**os.environ, "README_TESTS_PUBLISHED": "1"},
-                check=True,
+            run_readme_tests(package, environment, {"README_TESTS_PUBLISHED": "1"})
+
+
+def build_wheel(package: PackageTasks, directory: Path) -> Path:
+    # An *.egg-info left in the checkout can add files to the wheel that a clean build lacks.
+    source = directory / package.directory
+    shutil.copytree(
+        ROOT / package.directory,
+        source,
+        ignore=shutil.ignore_patterns("*.egg-info", "build", "dist", "__pycache__"),
+    )
+    dist = directory / "dist" / package.directory
+    # Like the release, builds the wheel from the source distribution.
+    uv("build", "--quiet", "--out-dir", str(dist), str(source))
+    (wheel,) = dist.glob("*.whl")
+    return wheel
+
+
+def check_wheel_files(package: PackageTasks, wheel: Path) -> list[str]:
+    """Checks that the wheel has every module, stub and py.typed. Returns the module names."""
+    source = ROOT / package.directory / "src"
+    files = sorted(path.relative_to(source) for path in source.rglob("*.py"))
+    stubs = [path.relative_to(source) for path in source.rglob("*.pyi")]
+    # Not workload.proto, which only compile-proto uses.
+    expected = {file.as_posix() for file in (*files, *stubs)}
+    expected.add(f"{package.verifytypes_module}/py.typed")
+    with zipfile.ZipFile(wheel) as archive:
+        missing = sorted(expected.difference(archive.namelist()))
+    if missing:
+        raise SystemExit("\n".join((f"Missing from {wheel.name}:", *missing)))
+    return [".".join(file.with_suffix("").parts).removesuffix(".__init__") for file in files]
+
+
+def test_wheels(wheels: Mapping[str, Path], constraints: Path) -> None:
+    """Tests the wheels of PYPI_PACKAGES, by package name."""
+    for package in PYPI_PACKAGES:
+        modules = check_wheel_files(package, wheels[package.name])
+        with tempfile.TemporaryDirectory(prefix="py-spiffe-artifacts-") as environment:
+            uv("venv", "--quiet", environment)
+            # As a constraint, the wheel of another package is only installed if this one declares
+            # it, and the installation fails if the declared range excludes its version.
+            candidates = Path(environment) / "candidates.txt"
+            candidates.write_text(
+                "".join(f"{name} @ {wheel.as_uri()}\n" for name, wheel in wheels.items())
             )
+            install(
+                environment,
+                "--constraints",
+                str(constraints),
+                "--constraints",
+                str(candidates),
+                str(wheels[package.name]),
+            )
+            # Before the README tests, which bring packages that the wheels don't declare.
+            imports = subprocess.run(
+                (f"{environment}/bin/python", "-I", "-"),
+                cwd=environment,
+                input="\n".join(f"import {module}" for module in modules),
+                text=True,
+            )
+            if imports.returncode != 0:
+                raise SystemExit(
+                    f"{package.name}: a module of the wheel can't be imported with only the "
+                    "dependencies that the package declares"
+                )
+            print(f"{package.name}: imported {len(modules)} modules", flush=True)
+            install(environment, "--constraints", str(constraints), *README_TEST_REQUIREMENTS)
+            run_readme_tests(package, environment)
+
+
+def test_artifacts(_: argparse.Namespace) -> None:
+    with tempfile.TemporaryDirectory(prefix="py-spiffe-artifacts-") as temporary:
+        directory = Path(temporary)
+        # The versions of uv.lock, so that a new release of a dependency can't fail the build.
+        constraints = directory / "constraints.txt"
+        uv(
+            "export",
+            "--quiet",
+            "--all-packages",
+            "--all-groups",
+            "--no-emit-workspace",
+            "--no-hashes",
+            "--output-file",
+            str(constraints),
+        )
+        wheels = {package.name: build_wheel(package, directory) for package in PYPI_PACKAGES}
+        test_wheels(wheels, constraints)
 
 
 def compile_proto(_: argparse.Namespace) -> None:
@@ -390,6 +487,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run the README tests with the package versions on PyPI",
     )
     published_parser.set_defaults(func=test_published)
+
+    artifacts_parser = subparsers.add_parser(
+        "test-artifacts",
+        help="Build the wheels, import their modules and run the README tests with them",
+    )
+    artifacts_parser.set_defaults(func=test_artifacts)
 
     all_parser = subparsers.add_parser("all", help="Run lint, build, and unit tests")
     add_package_argument(all_parser)

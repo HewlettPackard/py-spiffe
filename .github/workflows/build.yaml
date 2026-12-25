@@ -83,3 +83,23 @@ jobs:
       - name: Clean up SPIRE
         if: always()
         run: .github/workflows/scripts/cleanup-spire.sh --yes
+
+  test-artifacts:
+    name: Test built wheels
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install 3.10
+
+      - name: Test the built wheels
+        run: ./dev test-artifacts
