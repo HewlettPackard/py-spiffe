@@ -604,6 +604,10 @@ def test_status_of_an_error_is_read_once(state: _SourceMachine, log: _Log) -> No
     assert (updates, errors) == (['update'], [])
     assert log.take() == [_lost(state, 'StatusCode.UNAVAILABLE'), _recovered(state)]
 
+    # An unretryable error ends the watch.
+    state.agent.send(_RpcError('CANCELLED'))
+    state.agent.settle()
+
 
 def test_end_of_a_watch_is_logged_once_when_its_callback_fails(
     state: _SourceMachine, log: _Log

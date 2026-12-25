@@ -186,48 +186,45 @@ def test_jwt_source_on_error_after_init_closes_owned_client() -> None:
     assert cancel_handler.cancelled.wait(timeout=1)
 
 
-def test_jwt_source_subscription_and_unsubscription_behavior(
-    mocker: MockerFixture, client: WorkloadApiClient
-) -> None:
+def test_jwt_source_subscription_and_unsubscription_behavior(mocker: MockerFixture) -> None:
     # Prepare mock callback
     mock_callback = mocker.MagicMock()
 
-    # Prepare the JwtSource
-    mock_client_fetch_jwt_bundles(mocker, client)
-    jwt_source = JwtSource(client)
+    # Prepare the JwtSource, with a client that sends nothing after the first update
+    client = _FakeJwtClient(_FakeCancelHandler(), jwt_bundle_set=make_jwt_bundle_set())
+    with JwtSource(cast(WorkloadApiClient, client)) as jwt_source:
+        # Subscribe the mock callback to JwtSource updates
+        jwt_source.subscribe_for_updates(mock_callback)
 
-    # Subscribe the mock callback to JwtSource updates
-    jwt_source.subscribe_for_updates(mock_callback)
+        # Prepare mock JwtBundle data
+        bundle = JwtBundle.parse(TrustDomain('domain.test'), JWKS_1_EC_KEY)
+        bundle_set = JwtBundleSet.of([bundle])
 
-    # Prepare mock JwtBundle data
-    bundle = JwtBundle.parse(TrustDomain('domain.test'), JWKS_1_EC_KEY)
-    bundle_set = JwtBundleSet.of([bundle])
+        # Trigger notification updating the source
+        jwt_source._set_jwt_bundle_set(bundle_set)
 
-    # Trigger notification updating the source
-    jwt_source._set_jwt_bundle_set(bundle_set)
+        # Verify that the mock callback was called
+        mock_callback.assert_called_once_with()
 
-    # Verify that the mock callback was called
-    mock_callback.assert_called_once_with()
+        # Unsubscribe the mock callback
+        jwt_source.unsubscribe_for_updates(mock_callback)
 
-    # Unsubscribe the mock callback
-    jwt_source.unsubscribe_for_updates(mock_callback)
+        # Reset mock to clear the call history
+        mock_callback.reset_mock()
 
-    # Reset mock to clear the call history
-    mock_callback.reset_mock()
+        # Trigger notification again
+        jwt_source._set_jwt_bundle_set(bundle_set)
 
-    # Trigger notification again
-    jwt_source._set_jwt_bundle_set(bundle_set)
-
-    # Verify that the mock callback wasn't called this time
-    mock_callback.assert_not_called()
+        # Verify that the mock callback wasn't called this time
+        mock_callback.assert_not_called()
 
 
 def test_get_jwt_svid(mocker: MockerFixture, client: WorkloadApiClient) -> None:
     mock_client_get_jwt_svid(mocker, client)
     mock_client_fetch_jwt_bundles(mocker, client)
 
-    jwt_source = JwtSource(client)
-    jwt_svid = jwt_source.fetch_svid(TEST_AUDIENCE, subject=SPIFFE_ID)
+    with JwtSource(client) as jwt_source:
+        jwt_svid = jwt_source.fetch_svid(TEST_AUDIENCE, subject=SPIFFE_ID)
 
     assert jwt_svid._spiffe_id == SPIFFE_ID
     assert jwt_svid._audience == TEST_AUDIENCE
@@ -237,8 +234,8 @@ def test_get_jwt_svid_no_subject(mocker: MockerFixture, client: WorkloadApiClien
     mock_client_get_jwt_svid(mocker, client)
     mock_client_fetch_jwt_bundles(mocker, client)
 
-    jwt_source = JwtSource(client)
-    jwt_svid = jwt_source.fetch_svid(TEST_AUDIENCE)
+    with JwtSource(client) as jwt_source:
+        jwt_svid = jwt_source.fetch_svid(TEST_AUDIENCE)
 
     assert jwt_svid._spiffe_id == SPIFFE_ID
     assert jwt_svid._audience == TEST_AUDIENCE
@@ -251,8 +248,8 @@ def test_fetch_svid_passes_timeout_to_client(
     mock_client_fetch_jwt_bundles(mocker, client)
     fetch_spy = mocker.spy(client, 'fetch_jwt_svid')
 
-    jwt_source = JwtSource(client)
-    jwt_source.fetch_svid(TEST_AUDIENCE, subject=SPIFFE_ID, timeout=4.0)
+    with JwtSource(client) as jwt_source:
+        jwt_source.fetch_svid(TEST_AUDIENCE, subject=SPIFFE_ID, timeout=4.0)
 
     assert fetch_spy.call_args.kwargs['timeout'] == 4.0
     fetch_jwt_svid_stub = cast(Mock, client._spiffe_workload_api_stub.FetchJWTSVID)
@@ -266,8 +263,8 @@ def test_fetch_svids_passes_timeout_to_client(
     mock_client_fetch_jwt_bundles(mocker, client)
     fetch_spy = mocker.spy(client, 'fetch_jwt_svids')
 
-    jwt_source = JwtSource(client)
-    jwt_source.fetch_svids(TEST_AUDIENCE, subject=SPIFFE_ID, timeout=4.0)
+    with JwtSource(client) as jwt_source:
+        jwt_source.fetch_svids(TEST_AUDIENCE, subject=SPIFFE_ID, timeout=4.0)
 
     assert fetch_spy.call_args.kwargs['timeout'] == 4.0
     fetch_jwt_svid_stub = cast(Mock, client._spiffe_workload_api_stub.FetchJWTSVID)
@@ -280,8 +277,8 @@ def test_fetch_svid_defaults_timeout_to_none(
     mock_client_get_jwt_svid(mocker, client)
     mock_client_fetch_jwt_bundles(mocker, client)
 
-    jwt_source = JwtSource(client)
-    jwt_source.fetch_svid(TEST_AUDIENCE, subject=SPIFFE_ID)
+    with JwtSource(client) as jwt_source:
+        jwt_source.fetch_svid(TEST_AUDIENCE, subject=SPIFFE_ID)
 
     fetch_jwt_svid_stub = cast(Mock, client._spiffe_workload_api_stub.FetchJWTSVID)
     assert fetch_jwt_svid_stub.future.call_args.kwargs['timeout'] is None
@@ -291,9 +288,9 @@ def test_get_jwt_svid_exception(mocker: MockerFixture, client: WorkloadApiClient
     mock_client_get_jwt_svid(mocker, client)
     mock_client_fetch_jwt_bundles(mocker, client)
 
-    jwt_source = JwtSource(client)
-    with pytest.raises(ArgumentError) as err:
-        _ = jwt_source.fetch_svid(set())
+    with JwtSource(client) as jwt_source:
+        with pytest.raises(ArgumentError) as err:
+            _ = jwt_source.fetch_svid(set())
 
     assert str(err.value) == 'Audience cannot be empty'
 
@@ -301,9 +298,9 @@ def test_get_jwt_svid_exception(mocker: MockerFixture, client: WorkloadApiClient
 def test_error_new(mocker: MockerFixture, client: WorkloadApiClient) -> None:
     client._spiffe_workload_api_stub.FetchJWTSVID = unary_rpc(error=Exception('Mocked Error'))
     mock_client_fetch_jwt_bundles(mocker, client)
-    jwt_source = JwtSource(client)
-    with pytest.raises(FetchJwtSvidError) as err:
-        _ = jwt_source.fetch_svid(TEST_AUDIENCE)
+    with JwtSource(client) as jwt_source:
+        with pytest.raises(FetchJwtSvidError) as err:
+            _ = jwt_source.fetch_svid(TEST_AUDIENCE)
 
     assert str(err.value) == 'Error fetching JWT SVID: Mocked Error'
 
@@ -389,8 +386,8 @@ def test_jwt_source_bundles_returns_frozenset(
     """Test that bundles property returns frozenset."""
     mock_client_fetch_jwt_bundles(mocker, client)
 
-    jwt_source = JwtSource(client)
-    bundles = jwt_source.bundles
+    with JwtSource(client) as jwt_source:
+        bundles = jwt_source.bundles
 
     # Should return frozenset
     assert isinstance(bundles, frozenset)
@@ -402,11 +399,10 @@ def test_jwt_source_unsubscribe_missing_callback(
     """Test that unsubscribe handles missing callback gracefully."""
     mock_client_fetch_jwt_bundles(mocker, client)
 
-    jwt_source = JwtSource(client)
-
-    # Unsubscribe a callback that was never subscribed - should not raise
-    callback = mocker.MagicMock()
-    jwt_source.unsubscribe_for_updates(callback)  # Should not raise ValueError
+    with JwtSource(client) as jwt_source:
+        # Unsubscribe a callback that was never subscribed - should not raise
+        callback = mocker.MagicMock()
+        jwt_source.unsubscribe_for_updates(callback)  # Should not raise ValueError
 
 
 # Fetching from a closed JwtSource: a source that owns its client raises, because the client is
