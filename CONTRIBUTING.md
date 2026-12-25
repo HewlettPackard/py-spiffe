@@ -41,10 +41,11 @@ To run one step at a time:
 | `./dev lint` | Checks formatting, lint rules, types and the links between files of the repository |
 | `./dev build` | Builds the packages into `dist/` |
 | `./dev test` | Runs the unit tests and the examples in docstrings, package READMEs and the testing guide |
+| `./dev test-artifacts` | Builds the wheels, checks that they install and import with only their declared dependencies, and runs the README examples and the testing guide with them |
 | `./dev compile-proto` | Regenerates the gRPC code after a change to `workload.proto` |
 
-All of them except `compile-proto` accept package names, for example `./dev test spiffe`. CI tests Python 3.10 to 3.15.
-To use one of those versions, set `UV_PYTHON`, for example `UV_PYTHON=3.10 ./dev all`.
+All of them except `test-artifacts` and `compile-proto` accept package names, for example `./dev test spiffe`. CI tests
+Python 3.10 to 3.15. To use one of those versions, set `UV_PYTHON`, for example `UV_PYTHON=3.10 ./dev all`.
 
 CI fails if `uv.lock` or the generated gRPC code is out of date. Run `uv lock` or `./dev compile-proto`, and commit the
 result.
