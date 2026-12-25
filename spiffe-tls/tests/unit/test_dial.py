@@ -26,6 +26,7 @@ from __future__ import annotations
 import errno
 import importlib
 import math
+import select
 import selectors
 import socket
 import threading
@@ -308,8 +309,13 @@ def _trickle_proxy(upstream: Tuple[str, int], chunk: int, delay: float) -> Itera
 
 
 @contextmanager
-def _tls_server(behavior: Callable[[SSL.Connection], None]) -> Iterator[str]:
-    """A plain TLS server for one connection: handshake, then `behavior`."""
+def _tls_server(
+    behavior: Callable[[SSL.Connection], None], start: Optional[threading.Event] = None
+) -> Iterator[str]:
+    """A plain TLS server for one connection: handshake, then `behavior`.
+
+    With `start`, the handshake begins once it is set.
+    """
     context = peer_context(SSL.TLS_SERVER_METHOD, PEER)
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
@@ -324,6 +330,8 @@ def _tls_server(behavior: Callable[[SSL.Connection], None]) -> Iterator[str]:
         conn = SSL.Connection(context, sock)
         conn.set_accept_state()
         try:
+            if start is not None:
+                start.wait(10)
             handshake(conn)
             behavior(conn)
         except (SSL.Error, OSError):
@@ -574,7 +582,8 @@ def test_dial_without_timeout_fails_under_a_process_default_timeout(
     # socket non-blocking, so the first handshake read finds no data. Whether dial
     # should ignore the default when no timeout is passed is a separate decision;
     # a change to it should change this test deliberately.
-    with peer_server(PEER) as (host, port):
+    # The server is silent: an answer already there would let the handshake complete.
+    with _silent_server() as (host, port):
         sockets.created.clear()
         error = _dial_fails(TLSConnectionError, f"{host}:{port}", source)
         assert _is_closed(sockets.one())
@@ -619,6 +628,7 @@ def _advance_clock(
     after_connect: float = 0.0,
     on_want_read: float = 0.0,
     after_handshake: float = 0.0,
+    before_raising_want_read: Callable[[SSL.Connection], None] = lambda conn: None,
 ) -> _Steps:
     """Advances the clock at the given points of dial, and counts handshake steps.
 
@@ -646,6 +656,7 @@ def _advance_clock(
             real_handshake(conn)
         except SSL.WantReadError:
             clock.advance(on_want_read)
+            before_raising_want_read(conn)
             raise
         clock.advance(after_handshake)
 
@@ -698,11 +709,25 @@ def test_handshake_completed_at_or_past_the_deadline_is_a_timeout(
 def test_no_handshake_step_runs_once_a_step_spent_the_budget(
     monkeypatch: pytest.MonkeyPatch, clock: _Clock, source: X509Source, sockets: _DialSockets
 ) -> None:
-    steps = _advance_clock(monkeypatch, clock, sockets, on_want_read=BUDGET + SLACK)
+    # The server answers only after the first step found nothing to read, and dial gets
+    # that step's WantReadError once the answer is there for another step to read.
+    first_step_done = threading.Event()
 
-    with peer_server(PEER) as (host, port):
+    def let_server_answer(conn: SSL.Connection) -> None:
+        first_step_done.set()
+        assert select.select([conn], [], [], 10)[0], "the server did not answer"
+
+    steps = _advance_clock(
+        monkeypatch,
+        clock,
+        sockets,
+        on_want_read=BUDGET + SLACK,
+        before_raising_want_read=let_server_answer,
+    )
+
+    with _tls_server(lambda conn: None, start=first_step_done) as address:
         sockets.created.clear()
-        _dial_fails(DialTimeoutError, f"{host}:{port}", source, timeout=BUDGET)
+        _dial_fails(DialTimeoutError, address, source, timeout=BUDGET)
         assert _is_closed(sockets.one())
 
     assert steps.handshake == 1
