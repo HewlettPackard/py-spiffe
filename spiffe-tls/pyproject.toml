@@ -65,3 +65,6 @@ addopts = [
 testpaths = [
     "tests",
 ]
+# A test that hangs ends the run with the traceback of every thread.
+faulthandler_timeout = 180
+faulthandler_exit_on_timeout = true

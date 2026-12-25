@@ -46,6 +46,9 @@ To run one step at a time:
 All of them except `compile-proto` accept package names, for example `./dev test spiffe`. CI tests Python 3.10 to 3.15.
 To use one of those versions, set `UV_PYTHON`, for example `UV_PYTHON=3.10 ./dev all`.
 
+CI fails if `uv.lock` or the generated gRPC code is out of date. Run `uv lock` or `./dev compile-proto`, and commit the
+result.
+
 The Python examples in the package READMEs run as tests, exactly as shown. When you add one, add a check for it to
 `CHECKS` in the package's `tests/unit/test_readme.py`; until then, `./dev test` fails. If the example needs an unreleased
 version, say so in it with a comment like `# Needs spiffe-tls 0.5.3 or later`.
