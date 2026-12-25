@@ -125,8 +125,7 @@ class _ReportingClient(_FakeClient):
 
         def report() -> None:
             watcher.join(_TIMEOUT)  # the source holds the cancel handler once this ends
-            with contextlib.suppress(_LogError, WorkloadApiError):
-                self._report(self)
+            self._report(self)
 
         threading.Thread(target=report, daemon=True).start()
         return self.cancel_handler
@@ -818,7 +817,7 @@ def test_terminal_error_before_the_first_update_survives_a_failing_log_handler(
     client = _ReportingClient(_fail_the_stream)
 
     def construct() -> None:
-        with pytest.raises((_LogError, WorkloadApiError)):
+        with pytest.raises(WorkloadApiError):
             _construct(source_type, client)
 
     with _logging_to(source_type, _FailingHandler(read=lambda: _read(client.source))):
@@ -833,12 +832,8 @@ def test_terminal_error_on_a_source_in_use_survives_a_failing_log_handler(
 ) -> None:
     source, client = _open(source_type)
 
-    def fail() -> None:
-        with contextlib.suppress(_LogError, WorkloadApiError):
-            _fail_the_stream(client)
-
     with _logging_to(source_type, _FailingHandler(read=partial(_read, source))):
-        _Worker(fail).join()
+        _Worker(partial(_fail_the_stream, client)).join()
 
     _assert_closed_by(source, 'terminal_error')
     _assert_released(client)
@@ -848,12 +843,8 @@ def test_terminal_error_on_a_source_in_use_survives_a_failing_log_handler(
 def test_close_survives_a_failing_log_handler(source_type: type[_Source]) -> None:
     source, client = _open(source_type)
 
-    def close() -> None:
-        with contextlib.suppress(_LogError):
-            source.close()
-
     with _logging_to(source_type, _FailingHandler()):
-        _Worker(close).join()
+        _Worker(source.close).join()
 
     _assert_closed_by(source, 'close')
     _assert_released(client)
@@ -876,7 +867,7 @@ def test_a_failing_release_step_and_log_handler_do_not_stop_the_other_steps(
         break_client(client)
 
         def act() -> None:
-            with pytest.raises((_LogError, WorkloadApiError)):
+            with pytest.raises(WorkloadApiError):
                 _construct(source_type, client)
 
     else:
@@ -886,11 +877,10 @@ def test_a_failing_release_step_and_log_handler_do_not_stop_the_other_steps(
         client.watcher.join(_TIMEOUT)
 
         def act() -> None:
-            with contextlib.suppress(_LogError):
-                if closing == 'close':
-                    source.close()
-                else:
-                    _fail_the_stream(client)
+            if closing == 'close':
+                source.close()
+            else:
+                _fail_the_stream(client)
 
     with _logging_to(source_type, _FailingHandler()):
         _Worker(act).join()
@@ -945,12 +935,8 @@ def test_picker_error_closes_the_source_despite_a_failing_log_handler() -> None:
     source, client = _open(X509Source, _failing_picker(armed))
     armed.set()
 
-    def deliver() -> None:
-        with contextlib.suppress(_LogError):
-            client.deliver(_new_update(X509Source))
-
     with _logging_to(X509Source, _FailingHandler()):
-        _Worker(deliver).join()
+        _Worker(lambda: client.deliver(_new_update(X509Source))).join()
 
     assert source.is_closed()
     _assert_released(client)
@@ -962,7 +948,7 @@ def test_picker_error_before_the_first_update_survives_a_failing_log_handler() -
     client = _ReportingClient(lambda client: client.deliver(_new_update(X509Source)))
 
     def construct() -> None:
-        with pytest.raises((_LogError, WorkloadApiError)):
+        with pytest.raises(WorkloadApiError):
             _construct(X509Source, client, _failing_picker(armed))
 
     with _logging_to(X509Source, _FailingHandler()):
@@ -980,7 +966,7 @@ def test_failing_debug_log_does_not_lose_an_update(source_type: type[_Source]) -
     handler = _FailingHandler()
     handler.addFilter(lambda record: record.levelno == logging.DEBUG)
 
-    with _logging_to(source_type, handler), contextlib.suppress(_LogError):
+    with _logging_to(source_type, handler):
         client.deliver(_new_update(source_type))
 
     assert _stored(source)[-1] is not before[-1]

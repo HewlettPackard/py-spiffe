@@ -14,20 +14,24 @@ License for the specific language governing permissions and limitations
 under the License.
 """
 
-import logging
 import threading
 import warnings
-from typing import Optional, Callable, List, FrozenSet, Tuple
+from typing import Optional, Callable, List, FrozenSet, Tuple, cast
 
+from spiffe._logging import ContainedLogger
 from spiffe.bundle.x509_bundle.x509_bundle_set import X509BundleSet
 from spiffe.bundle.x509_bundle.x509_bundle import X509Bundle
 from spiffe.spiffe_id.spiffe_id import TrustDomain
 from spiffe.svid.x509_svid import X509Svid
 from spiffe.workloadapi.errors import X509SourceError
-from spiffe.workloadapi.workload_api_client import WorkloadApiClient, StreamCancelHandler
+from spiffe.workloadapi.workload_api_client import (
+    SOURCE_CLOSED,
+    StreamCancelHandler,
+    WorkloadApiClient,
+)
 from spiffe.workloadapi.x509_context import X509Context
 
-_logger = logging.getLogger(__name__)
+_logger = ContainedLogger(__name__)
 
 """
 This module provides an implementation of an X.509 Source.
@@ -259,7 +263,7 @@ class X509Source:
     def _finish_closing(self) -> None:
         """Releases what a closed source holds and wakes a waiting constructor.
 
-        Each step runs even if an earlier one raises, as logging a failure can.
+        Each step runs even if an earlier one raises.
         """
         try:
             self._cancel_stream()
@@ -283,7 +287,7 @@ class X509Source:
                 cancel_handler.cancel()
         except Exception as err:
             _logger.exception(
-                'Exception canceling the Workload API client connection: {}'.format(str(err))
+                'Exception canceling the Workload API client connection: %s', err
             )
 
     def _close_owned_client(self) -> None:
@@ -295,9 +299,7 @@ class X509Source:
         try:
             self._workload_api_client.close()
         except Exception as err:
-            _logger.exception(
-                'Exception closing owned Workload API client: {}'.format(str(err))
-            )
+            _logger.exception('Exception closing owned Workload API client: %s', err)
 
     def _set_client_cancel_handler(self, cancel_handler: StreamCancelHandler) -> None:
         with self._lock:
@@ -312,9 +314,7 @@ class X509Source:
                 cancel_handler.cancel()
             except Exception as err:
                 _logger.exception(
-                    'Exception canceling the Workload API client connection: {}'.format(
-                        str(err)
-                    )
+                    'Exception canceling the Workload API client connection: %s', err
                 )
 
     def is_closed(self) -> bool:
@@ -359,9 +359,15 @@ class X509Source:
 
     def _start_watcher(self) -> None:
         cancel_handler = self._workload_api_client.stream_x509_contexts(
-            self._set_context, self._on_error
+            # The client's public signature says None; only its watch loop reads the result.
+            cast(Callable[[X509Context], None], self._on_update),
+            self._on_error,
         )
         self._set_client_cancel_handler(cancel_handler)
+
+    def _on_update(self, x509_context: X509Context) -> object:
+        self._set_context(x509_context)
+        return SOURCE_CLOSED if self.is_closed() else None
 
     def _set_context(self, x509_context: X509Context) -> None:
         # Don't start the picker for an update that arrives after closure.
@@ -408,7 +414,7 @@ class X509Source:
             try:
                 callback()
             except Exception as err:
-                _logger.exception(f"An error occurred while notifying a subscriber: {err}")
+                _logger.exception('An error occurred while notifying a subscriber: %s', err)
 
     def _on_error(self, error: Exception) -> None:
         # The first closure wins: a later error doesn't change what the getters report.
@@ -417,16 +423,16 @@ class X509Source:
             if not already_closed:
                 self._error = error
                 self._closed = True
-        # Log last: logging runs caller code, which may raise.
+        # Log last: logging runs caller code.
         self._finish_closing()
         if already_closed:
-            _logger.warning(f"X509 Source: ignoring an error after closure: {error}")
+            _logger.warning('X509 Source: ignoring an error after closure: %s', error)
         else:
             self._log_error(error)
 
     @staticmethod
     def _log_error(err: Exception) -> None:
-        _logger.error(f"X509 Source Error: {err}")
+        _logger.error('X509 Source Error: %s', err)
 
     def __enter__(self) -> 'X509Source':
         return self

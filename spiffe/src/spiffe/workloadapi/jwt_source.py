@@ -14,17 +14,21 @@ License for the specific language governing permissions and limitations
 under the License.
 """
 
-import logging
 import threading
 import warnings
-from typing import Optional, Set, Callable, List, FrozenSet, Tuple
+from typing import Optional, Set, Callable, List, FrozenSet, Tuple, cast
 
 from spiffe.spiffe_id.spiffe_id import SpiffeId
+from spiffe._logging import ContainedLogger
 from spiffe.bundle.jwt_bundle.jwt_bundle import JwtBundle
 from spiffe.bundle.jwt_bundle.jwt_bundle_set import JwtBundleSet
 from spiffe.spiffe_id.spiffe_id import TrustDomain
 from spiffe.svid.jwt_svid import JwtSvid
-from spiffe.workloadapi.workload_api_client import WorkloadApiClient, StreamCancelHandler
+from spiffe.workloadapi.workload_api_client import (
+    SOURCE_CLOSED,
+    StreamCancelHandler,
+    WorkloadApiClient,
+)
 from spiffe.workloadapi.errors import JwtSourceError
 from spiffe.errors import ArgumentError
 
@@ -32,7 +36,7 @@ from spiffe.errors import ArgumentError
 This module defines the default source implementation for JWT Bundles and SVIDs.
 """
 
-_logger = logging.getLogger(__name__)
+_logger = ContainedLogger(__name__)
 
 __all__ = ['JwtSource']
 
@@ -277,7 +281,7 @@ class JwtSource:
     def _finish_closing(self) -> None:
         """Releases what a closed source holds and wakes a waiting constructor.
 
-        Each step runs even if an earlier one raises, as logging a failure can.
+        Each step runs even if an earlier one raises.
         """
         try:
             self._cancel_stream()
@@ -301,9 +305,7 @@ class JwtSource:
                 cancel_handler.cancel()
         except Exception as err:
             _logger.exception(
-                'JWT Source: Exception canceling the Workload API client connection: {}'.format(
-                    str(err)
-                )
+                'JWT Source: Exception canceling the Workload API client connection: %s', err
             )
 
     def _close_owned_client(self) -> None:
@@ -315,9 +317,7 @@ class JwtSource:
         try:
             self._workload_api_client.close()
         except Exception as err:
-            _logger.exception(
-                'Exception closing owned Workload API client: {}'.format(str(err))
-            )
+            _logger.exception('Exception closing owned Workload API client: %s', err)
 
     def _set_client_cancel_handler(self, cancel_handler: StreamCancelHandler) -> None:
         with self._lock:
@@ -332,9 +332,8 @@ class JwtSource:
                 cancel_handler.cancel()
             except Exception as err:
                 _logger.exception(
-                    'JWT Source: Exception canceling the Workload API client connection: {}'.format(
-                        str(err)
-                    )
+                    'JWT Source: Exception canceling the Workload API client connection: %s',
+                    err,
                 )
 
     def is_closed(self) -> bool:
@@ -379,9 +378,15 @@ class JwtSource:
 
     def _start_watcher(self) -> None:
         cancel_handler = self._workload_api_client.stream_jwt_bundles(
-            self._set_jwt_bundle_set, self._on_error
+            # The client's public signature says None; only its watch loop reads the result.
+            cast(Callable[[JwtBundleSet], None], self._on_update),
+            self._on_error,
         )
         self._set_client_cancel_handler(cancel_handler)
+
+    def _on_update(self, jwt_bundle_set: JwtBundleSet) -> object:
+        self._set_jwt_bundle_set(jwt_bundle_set)
+        return SOURCE_CLOSED if self.is_closed() else None
 
     def _set_jwt_bundle_set(self, jwt_bundle_set: JwtBundleSet) -> None:
         # One critical section: the update is stored and dispatched, or the source has
@@ -410,7 +415,7 @@ class JwtSource:
             try:
                 callback()
             except Exception as err:
-                _logger.exception(f"An error occurred while notifying a subscriber: {err}")
+                _logger.exception('An error occurred while notifying a subscriber: %s', err)
 
     def _on_error(self, error: Exception) -> None:
         # The first closure wins: a later error doesn't change what the getters report.
@@ -419,16 +424,16 @@ class JwtSource:
             if not already_closed:
                 self._error = error
                 self._closed = True
-        # Log last: logging runs caller code, which may raise.
+        # Log last: logging runs caller code.
         self._finish_closing()
         if already_closed:
-            _logger.warning(f"JWT Source: ignoring an error after closure: {error}")
+            _logger.warning('JWT Source: ignoring an error after closure: %s', error)
         else:
             self._log_error(error)
 
     @staticmethod
     def _log_error(err: Exception) -> None:
-        _logger.error(f"JWT Source Error: {err}")
+        _logger.error('JWT Source Error: %s', err)
 
     def __enter__(self) -> 'JwtSource':
         return self

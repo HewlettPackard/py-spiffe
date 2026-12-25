@@ -54,11 +54,17 @@ The `X509SourceError` doesn't tell those causes apart. `WorkloadApiClient.fetch_
 its `FetchX509SvidError` includes the gRPC status, for example `PERMISSION_DENIED` for a workload that isn't registered.
 `JwtSource` starts the same way and raises `JwtSourceError`.
 
+While the agent is unreachable or denies the workload, a source keeps what it last received, and the
+`spiffe.workloadapi.workload_api_client` logger reports the outage: a `WARNING` for each cause, then an `INFO` when
+updates resume or an `ERROR` if they have stopped for good. After that `ERROR`, the source is closed, and you need to
+create a new one.
+
 When the workload receives more than one X.509-SVID, pass an `svid_picker` to choose the one that the source, and
 `spiffe-tls`, use, for example by its `hint`. The source calls it with all SVIDs on every Workload API update, not only
 at startup.
 
-If the picker raises, the source closes permanently, and a later update doesn't reopen it. Renaming or removing the
+If the picker raises, the source closes permanently, and a later update doesn't reopen it. The
+`spiffe.workloadapi.x509_source` logger reports it as an `ERROR`; the client's logger doesn't. Renaming or removing the
 expected hint at runtime therefore takes the source, and any TLS context built on it, out of service until the process
 creates a new source. Raise a descriptive error when no SVID matches:
 

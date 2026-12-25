@@ -3,6 +3,13 @@
 ## [Unreleased]
 
 ### Changed
+- **Workload API:** The `spiffe.workloadapi.workload_api_client` logger
+  now reports a lost update stream, including when the agent denies the
+  workload: one `WARNING` for each cause in an outage, `DEBUG` for
+  repeats and `INFO` on recovery. A watch that ends because of an error
+  logs an `ERROR`, in addition to the one that a source already logs. If
+  you alert on the `WARNING`, note that it isn't repeated while the
+  outage lasts.
 - **Documentation:** The `X509Source` accessors return the source's own
   `X509Bundle` objects, not copies, although `get_x509_context` was
   documented as a snapshot. Don't mutate them: `add_authority` or
@@ -27,6 +34,8 @@
   rotation, with `pytest` and a fake agent.
 
 ### Fixed
+- **Workload API:** Exceptions raised by application log filters or
+  handlers no longer stop source updates or propagate from `close()`.
 - **JWT bundles:** `JwtBundle.parse` now accepts an empty `keys`
   array or `null` with every supported PyJWT version. Previously,
   PyJWT 2.2.0 through 2.4.0 caused `JwtSource` initialization to
