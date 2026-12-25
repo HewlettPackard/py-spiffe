@@ -20,7 +20,7 @@ pip install spiffe
 pip install spiffe-tls  # also installs spiffe
 ```
 
-Both packages require Python 3.10 or later. CI tests them with Python 3.10 to 3.13 on Linux x86_64. They connect to the
+Both packages require Python 3.10 or later. CI tests them with Python 3.10 to 3.15 on Linux x86_64. They connect to the
 Workload API only through `unix:` addresses (Unix domain sockets).
 
 ## Testing

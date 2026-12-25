@@ -1,6 +1,7 @@
 name: Dependency ranges
 
-# Tests spiffe and spiffe-tls at both ends of their declared dependency ranges.
+# Tests spiffe and spiffe-tls at both ends of their declared dependency ranges,
+# and with PyJWT 2.12.
 # The Build workflow only tests the versions pinned in uv.lock.
 # Not a required check; it doesn't run on pull requests.
 on:
@@ -13,24 +14,38 @@ permissions:
 
 jobs:
   test:
-    name: ${{ matrix.resolution }} (Python ${{ matrix.python-version }})
+    name: ${{ matrix.resolution }} (Python ${{ matrix.python-version }}${{ matrix.pyjwt && ', PyJWT ' || '' }}${{ matrix.pyjwt }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: [ "3.10", "3.13" ]
         # highest: the newest versions the declared ranges allow.
         # lowest-direct: the lowest versions of the dependencies declared in a
         # pyproject.toml that the rest of the resolution allows. That can be
         # above the declared floor: pyjwt>=2 resolves to 2.2.0, because 2.0.x
         # and 2.1.0 require cryptography<4. Transitive dependencies resolve to
         # their highest versions.
-        resolution: [ "highest", "lowest-direct" ]
+        include:
+          - python-version: "3.10"
+            resolution: highest
+          - python-version: "3.15"
+            resolution: highest
+          - python-version: "3.10"
+            resolution: lowest-direct
+          # Not the newest Python: some of the lowest versions have no wheel for it.
+          - python-version: "3.13"
+            resolution: lowest-direct
+          # PyJWT 2.12 with the newest cryptography can handle a JWK differently
+          # from both ends of the ranges.
+          - python-version: "3.14"
+            resolution: highest
+            pyjwt: "2.12"
     env:
       UV_PYTHON: ${{ matrix.python-version }}
       # uv records a non-default resolution mode in the lock and re-resolves when
       # a later command uses another one, so set it for every uv call in the job.
       UV_RESOLUTION: ${{ matrix.resolution }}
+      PYJWT: ${{ matrix.pyjwt }}
 
     steps:
       - name: Checkout repo
@@ -49,13 +64,18 @@ jobs:
       - name: Resolve dependencies (${{ matrix.resolution }})
         run: |
           uv lock --upgrade
+          if [ -n "$PYJWT" ]; then
+            uv lock --upgrade-package "pyjwt==$PYJWT.*"
+          fi
           # Later uv calls use this lock as is and never re-resolve.
           echo "UV_FROZEN=1" >> "$GITHUB_ENV"
 
       - name: Show resolved versions
         run: |
           uv run --all-packages python - <<'PY'
+          import os
           import platform
+          import sys
           from importlib.metadata import version
 
           print("python", platform.python_version())
@@ -64,6 +84,9 @@ jobs:
               "pyjwt", "pyasn1", "pyasn1-modules", "pem",
           ):
               print(name, version(name))
+          wanted = os.environ["PYJWT"]
+          if wanted and not version("pyjwt").startswith(wanted + "."):
+              sys.exit(f"expected PyJWT {wanted}")
           PY
 
       - name: Run spiffe unit tests

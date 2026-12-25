@@ -24,7 +24,7 @@ test and not for the signature.
 import base64
 import itertools
 import json
-from typing import Callable, Dict, Iterator, Tuple, Type
+from typing import Callable, Dict, Iterator, List, Tuple, Type
 
 import jwt
 import pytest
@@ -311,19 +311,21 @@ def test_parse_and_validate_rejects_non_numeric_nbf(nbf: object) -> None:
         JwtSvid.parse_and_validate(token, JWT_BUNDLE, AUDIENCE)
 
 
-def test_rejects_deeply_nested_json() -> None:
-    nested = '[' * 100_000 + ']' * 100_000
-    in_header = f'{{"alg":"RS256","kid":"{TEST_KEY_ID}","x":{nested}}}'
-    in_payload = f'{{"x":{nested}}}'
+@pytest.mark.parametrize('part', ['header', 'payload'])
+def test_rejects_a_token_whose_json_raises_recursion_error(
+    part: str, too_deep_json: List[object]
+) -> None:
+    marked: Dict[str, object] = {'x': 'too-deep'}
+    claims = {**CLAIMS, **marked} if part == 'payload' else CLAIMS
+    header = {**HEADER, **marked} if part == 'header' else HEADER
+    token = _token(claims, header)
 
-    for token in (
-        '.'.join(_sign(CLAIMS, edit_header=lambda _: _encode(in_header.encode()))),
-        '.'.join(_sign(CLAIMS, edit_payload=lambda _: _encode(in_payload.encode()))),
-    ):
-        with pytest.raises(InvalidTokenError):
-            JwtSvid.parse_insecure(token, AUDIENCE)
-        with pytest.raises(InvalidTokenError):
-            JwtSvid.parse_and_validate(token, JWT_BUNDLE, AUDIENCE)
+    with pytest.raises(InvalidTokenError):
+        JwtSvid.parse_insecure(token, AUDIENCE)
+    assert len(too_deep_json) == 1
+    with pytest.raises(InvalidTokenError):
+        JwtSvid.parse_and_validate(token, JWT_BUNDLE, AUDIENCE)
+    assert len(too_deep_json) == 2
 
 
 @pytest.mark.parametrize('alg', ['ES256', 'RS256'])

@@ -28,6 +28,12 @@ from typing import Optional, Sequence
 
 ROOT = Path(__file__).resolve().parent
 SPIFFE_PROTO_DIR = ROOT / "spiffe" / "src" / "spiffe" / "_proto"
+# The generator decides the lowest protobuf and grpcio that the generated code accepts, so raising
+# a version here is a compatibility decision.
+GRPCIO_TOOLS_VERSION = "1.78.0"
+MYPY_PROTOBUF_VERSION = "5.0.0"
+# A Python version that the pinned generators have wheels for.
+GENERATOR_PYTHON_VERSION = "3.13"
 ROOT_LINT_TARGETS = ("tasks.py",)
 COPYRIGHT_PREFIX = '"""\n(C) Copyright 2021 Hewlett Packard Enterprise Development LP\n'
 COPYRIGHT_TEXT = """\"\"\"
@@ -282,9 +288,16 @@ def test_published(_: argparse.Namespace) -> None:
 
 def compile_proto(_: argparse.Namespace) -> None:
     spiffe_dir = ROOT / "spiffe"
-    run_uv_package(
-        PACKAGES["spiffe"],
-        "--all-groups",
+    uv(
+        "run",
+        "--no-project",
+        "--isolated",
+        "--python",
+        GENERATOR_PYTHON_VERSION,
+        "--with",
+        f"grpcio-tools=={GRPCIO_TOOLS_VERSION}",
+        "--with",
+        f"mypy-protobuf=={MYPY_PROTOBUF_VERSION}",
         "python",
         "-m",
         "grpc_tools.protoc",
