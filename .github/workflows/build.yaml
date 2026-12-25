@@ -2,8 +2,11 @@ name: Build
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+  # publish.yaml calls it for a release.
+  workflow_call:
 
 permissions:
   contents: read
