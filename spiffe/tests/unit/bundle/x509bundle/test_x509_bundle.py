@@ -48,6 +48,19 @@ def test_parse_raw_bundle_single_authority() -> None:
     assert 'CN=PEMUTILTEST1' == authority.subject.rfc4514_string()
 
 
+def test_parse_does_not_convert_memory_error(mocker: MockerFixture) -> None:
+    for encoding in ('pem', 'der'):
+        mocker.patch(
+            f'spiffe.utils.certificate_utils.x509.load_{encoding}_x509_certificate',
+            side_effect=MemoryError,
+        )
+
+    with pytest.raises(MemoryError):
+        X509Bundle.parse(trust_domain, read_bytes('cert.pem'))
+    with pytest.raises(MemoryError):
+        X509Bundle.parse_raw(trust_domain, read_bytes('cert.der'))
+
+
 def test_parse_raw_bundle_multiple_authorities() -> None:
     bundle_bytes = read_bytes('certs.der')
 

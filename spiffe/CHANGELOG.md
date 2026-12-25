@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Security
+- **JWT bundles:** Hardening: `JwtBundle.parse` skips unusable keys and
+  logs their count. Previously, one unusable key could cause `JwtSource`
+  to close. If all keys are skipped, the bundle contains no authorities
+  and validation raises `AuthorityNotFoundError`. Non-object entries and
+  usable keys without a `kid` reject the entire set.
+
 ### Changed
 - **Workload API:** The `spiffe.workloadapi.workload_api_client` logger
   now reports a lost update stream, including when the agent denies the
@@ -85,6 +92,10 @@
   token when the key in the bundle is on another curve, which it accepted
   with PyJWT before 2.11.0. In both cases, `parse_and_validate` still
   required a valid signature by a key in the bundle.
+- **Parsers:** `JwtBundle.parse`, `X509Svid.parse`, `X509Svid.parse_raw`
+  and `JwtSvid.parse_and_validate` now raise their documented errors for
+  some malformed input that raised exceptions which
+  `except PySpiffeError` misses.
 
 ### Deprecated
 - **Workload API:** Calling `JwtSource.fetch_svid` or `fetch_svids` on a

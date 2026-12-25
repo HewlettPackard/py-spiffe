@@ -255,8 +255,8 @@ class JwtSvid(object):
                 the 'alg' or 'kid' header is missing, the signature is invalid, the 'aud' claim has none of the
                 expected audiences, or 'sub' is not a SPIFFE ID in the trust domain of jwt_bundle. Also if the
                 'crit' header isn't a non-empty array, or names an extension that is unsupported or missing from
-                the header, or if the authority is not a key on the curve of the token's ES256, ES384 or ES512
-                algorithm.
+                the header, or if the authority is not a public key, or not on the curve of the token's ES256, ES384
+                or ES512 algorithm.
             InvalidAlgorithmError: If the 'alg' header is not an algorithm that the SPIFFE standard supports.
             InvalidTypeError: If the 'typ' header is present and not empty, but is not 'JWT' or 'JOSE'.
             AuthorityNotFoundError: If the bundle has no authority for the 'kid' header.
@@ -287,6 +287,9 @@ class JwtSvid(object):
             signing_key = jwt_bundle.get_jwt_authority(key_id)
             if not signing_key:
                 raise AuthorityNotFoundError(key_id if key_id else '')
+            # A JWK Set can also have symmetric and private keys.
+            if not hasattr(signing_key, 'public_bytes'):
+                raise InvalidTokenError('the authority of the token is not a public key')
             _check_payload_encoding(header_params)
             _check_curve(alg, signing_key)
 

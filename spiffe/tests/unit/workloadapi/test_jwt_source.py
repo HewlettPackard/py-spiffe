@@ -16,22 +16,29 @@ under the License.
 
 from collections.abc import Callable, Iterator
 
+import base64
+import json
+import queue
+import tempfile
 import threading
 import time
 import warnings
+from concurrent import futures
 from typing import cast
 from unittest.mock import Mock, patch
 
 import grpc
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 from pytest_mock import MockerFixture
 
 from spiffe import JwtBundle, JwtBundleSet
-from spiffe._proto import workload_pb2
+from spiffe._proto import workload_pb2, workload_pb2_grpc
 from spiffe.workloadapi.jwt_source import JwtSource
 from spiffe.workloadapi.workload_api_client import WorkloadApiClient
 from spiffe.spiffe_id.spiffe_id import TrustDomain
 from spiffe.spiffe_id.spiffe_id import SpiffeId
+from spiffe.bundle.jwt_bundle.errors import AuthorityNotFoundError
 from spiffe.svid.jwt_svid import JwtSvid
 from spiffe.workloadapi.errors import JwtSourceError, FetchJwtSvidError, WorkloadApiError
 from spiffe.errors import ArgumentError
@@ -40,6 +47,7 @@ from testutils.jwt import (
     JWKS_1_EC_KEY,
     JWKS_2_EC_1_RSA_KEYS,
     TEST_AUDIENCE,
+    extract_key_pair_pems,
 )
 from testutils.utils import FakeCall, unary_rpc
 
@@ -630,3 +638,107 @@ def test_fetch_from_closed_source_with_empty_audience_raises_argument_error_firs
 
     assert caught == []
     assert _fetch_jwt_svid_calls(client) == 0
+
+
+class _BundleServer(workload_pb2_grpc.SpiffeWorkloadAPIServicer):
+    """A Workload API that sends the responses in the queue, until it gets None."""
+
+    def __init__(self) -> None:
+        self.responses: queue.Queue[workload_pb2.JWTBundlesResponse | None] = queue.Queue()
+
+    def send(self, **jwks: list[dict[str, str]]) -> None:
+        """Sends the JWK Sets of the trust domains <name>.test."""
+        bundles = {
+            f'spiffe://{name}.test': json.dumps({'keys': keys}).encode()
+            for name, keys in jwks.items()
+        }
+        self.responses.put(workload_pb2.JWTBundlesResponse(bundles=bundles))
+
+    def FetchJWTBundles(
+        self, request: workload_pb2.JWTBundlesRequest, context: grpc.ServicerContext
+    ) -> Iterator[workload_pb2.JWTBundlesResponse]:
+        yield from iter(self.responses.get, None)
+
+
+def _p256_jwk(x: int, y: int, kid: str) -> dict[str, str]:
+    coordinates = {
+        name: base64.urlsafe_b64encode(value.to_bytes(32, 'big')).rstrip(b'=').decode()
+        for name, value in (('x', x), ('y', y))
+    }
+    return {'kty': 'EC', 'crv': 'P-256', 'use': 'jwt-svid', 'kid': kid, **coordinates}
+
+
+def test_authority_removal_takes_effect_with_an_unusable_key_in_another_bundle() -> None:
+    # Every update replaces all authorities, so a bundle that isn't updated has the wrong ones.
+    keys = {
+        kid: ec.generate_private_key(ec.SECP256R1())
+        for kid in ('own 1', 'own 2', 'federated 1', 'federated 2', 'federated 3')
+    }
+    numbers = {kid: key.public_key().public_numbers() for kid, key in keys.items()}
+    jwks = {kid: _p256_jwk(number.x, number.y, kid) for kid, number in numbers.items()}
+    # A point that isn't on the curve.
+    unusable = _p256_jwk(1, 1, 'unusable')
+    own, federated = TrustDomain('own.test'), TrustDomain('federated.test')
+
+    def assert_authorities(source: JwtSource, trust_domain: TrustDomain, *kids: str) -> None:
+        bundle = source.get_bundle_for_trust_domain(trust_domain)
+        assert bundle is not None
+        authorities = {
+            kid: cast(ec.EllipticCurvePublicKey, key).public_numbers()
+            for kid, key in bundle.jwt_authorities.items()
+        }
+        assert authorities == {kid: numbers[kid] for kid in kids}
+
+    def validate(source: JwtSource, kid: str) -> SpiffeId:
+        token = generate_test_jwt_token(
+            private_key_pem=extract_key_pair_pems(keys[kid])[0],
+            kid=kid,
+            alg='ES256',
+            spiffe_id='spiffe://own.test/workload',
+        )
+        bundle = source.get_bundle_for_trust_domain(own)
+        assert bundle is not None
+        return JwtSvid.parse_and_validate(token, bundle, TEST_AUDIENCE).spiffe_id
+
+    api = _BundleServer()
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=2))
+    workload_pb2_grpc.add_SpiffeWorkloadAPIServicer_to_server(  # type: ignore[no-untyped-call]
+        api, server
+    )
+    # A short directory: Unix socket paths are limited to about 100 bytes.
+    with tempfile.TemporaryDirectory(prefix='spiffe') as directory:
+        server.add_insecure_port(f'unix:{directory}/agent.sock')
+        server.start()
+        try:
+            api.send(own=[jwks['own 1']], federated=[jwks['federated 1']])
+            with JwtSource(
+                socket_path=f'unix:{directory}/agent.sock', timeout_in_seconds=10
+            ) as source:
+                assert_authorities(source, own, 'own 1')
+                assert_authorities(source, federated, 'federated 1')
+                assert validate(source, 'own 1') == SpiffeId('spiffe://own.test/workload')
+
+                updated = threading.Event()
+                source.subscribe_for_updates(updated.set)
+                api.send(own=[jwks['own 2']], federated=[unusable, jwks['federated 2']])
+                assert updated.wait(10)
+
+                assert_authorities(source, own, 'own 2')
+                assert_authorities(source, federated, 'federated 2')
+                assert validate(source, 'own 2') == SpiffeId('spiffe://own.test/workload')
+                with pytest.raises(AuthorityNotFoundError):
+                    validate(source, 'own 1')
+
+                # Only an unusable key: the bundle is there, without authorities.
+                updated.clear()
+                api.send(own=[unusable], federated=[jwks['federated 3']])
+                assert updated.wait(10)
+
+                assert_authorities(source, own)
+                assert_authorities(source, federated, 'federated 3')
+                with pytest.raises(AuthorityNotFoundError):
+                    validate(source, 'own 2')
+                assert not source.is_closed()
+        finally:
+            api.responses.put(None)
+            server.stop(grace=None)

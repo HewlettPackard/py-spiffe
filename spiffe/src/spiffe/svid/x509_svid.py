@@ -22,7 +22,7 @@ from spiffe.spiffe_id import spiffe_id
 This module manages X.509 SVID objects.
 """
 
-from typing import List
+from typing import List, Type, Union
 from pathlib import Path
 
 from cryptography import x509
@@ -180,9 +180,12 @@ class X509Svid(object):
                                          in case the leaf certificate has a SPIFFE ID with a root path,
                                          in case the leaf certificate has 'keyCertSign' as key usage,
                                          in case the leaf certificate does not have 'digitalSignature' as key usage,
-                                         in case the leaf certificate has 'cRLSign' as key usage.
+                                         in case the leaf certificate has 'cRLSign' as key usage,
+                                         in case the extensions of the leaf certificate cannot be parsed.
             InvalidIntermediateCertificateError: In case one of the intermediate certificates is not CA,
-                                                 in case one of the intermediate certificates does not have 'keyCertSign' as key usage.
+                                                 in case one of the intermediate certificates does not have 'keyCertSign' as key usage,
+                                                 in case the extensions of one of the intermediate certificates cannot be parsed.
+            SpiffeIdError: In case the URI SAN of the leaf certificate starts with 'spiffe://' but is not a valid SPIFFE ID.
         """
 
         chain = parse_der_certificates(certs_chain_bytes)
@@ -218,9 +221,12 @@ class X509Svid(object):
                                          in case the leaf certificate has a SPIFFE ID with a root path,
                                          in case the leaf certificate has 'keyCertSign' as key usage,
                                          in case the leaf certificate does not have 'digitalSignature' as key usage,
-                                         in case the leaf certificate has 'cRLSign' as key usage.
+                                         in case the leaf certificate has 'cRLSign' as key usage,
+                                         in case the extensions of the leaf certificate cannot be parsed.
             InvalidIntermediateCertificateError: In case one of the intermediate certificates is not CA,
-                                                 in case one of the intermediate certificates does not have 'keyCertSign' as key usage.
+                                                 in case one of the intermediate certificates does not have 'keyCertSign' as key usage,
+                                                 in case the extensions of one of the intermediate certificates cannot be parsed.
+            SpiffeIdError: In case the URI SAN of the leaf certificate starts with 'spiffe://' but is not a valid SPIFFE ID.
         """
 
         chain = parse_pem_certificates(certs_chain_bytes)
@@ -263,9 +269,12 @@ class X509Svid(object):
                                          in case the leaf certificate has a SPIFFE ID with a root path,
                                          in case the leaf certificate has 'keyCertSign' as key usage,
                                          in case the leaf certificate does not have 'digitalSignature' as key usage,
-                                         in case the leaf certificate has 'cRLSign' as key usage.
+                                         in case the leaf certificate has 'cRLSign' as key usage,
+                                         in case the extensions of the leaf certificate cannot be parsed.
             InvalidIntermediateCertificateError: In case one of the intermediate certificates is not CA,
-                                                 in case one of the intermediate certificates does not have 'keyCertSign' as key usage.
+                                                 in case one of the intermediate certificates does not have 'keyCertSign' as key usage,
+                                                 in case the extensions of one of the intermediate certificates cannot be parsed.
+            SpiffeIdError: In case the URI SAN of the leaf certificate starts with 'spiffe://' but is not a valid SPIFFE ID.
         """
 
         chain_bytes = load_certificates_bytes_from_file(certs_chain_path)
@@ -282,9 +291,24 @@ class X509Svid(object):
         )
 
 
-def _extract_spiffe_id(cert: x509.Certificate) -> SpiffeId:
+def _parse_extensions(
+    cert: Certificate,
+    error_cls: Type[Union[InvalidLeafCertificateError, InvalidIntermediateCertificateError]],
+) -> x509.Extensions:
+    # cryptography parses the extensions when they are first read, not with the certificate. It
+    # raises different exceptions for malformed ones, also TypeError and KeyError.
     try:
-        ext = cert.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME)
+        return cert.extensions
+    except MemoryError:
+        raise
+    except Exception as err:
+        raise error_cls(f'Certificate extensions cannot be parsed: {err}') from err
+
+
+def _extract_spiffe_id(cert: x509.Certificate) -> SpiffeId:
+    extensions = _parse_extensions(cert, InvalidLeafCertificateError)
+    try:
+        ext = extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME)
     except x509.ExtensionNotFound as e:
         raise InvalidLeafCertificateError(
             "Certificate does not contain a SubjectAlternativeName extension"
@@ -338,8 +362,9 @@ def _validate_leaf_spiffe_id(spiffe_id: SpiffeId) -> None:
 
 
 def _validate_leaf_certificate(leaf: Certificate) -> None:
+    extensions = _parse_extensions(leaf, InvalidLeafCertificateError)
     try:
-        basic_constraints = leaf.extensions.get_extension_for_oid(
+        basic_constraints = extensions.get_extension_for_oid(
             ExtensionOID.BASIC_CONSTRAINTS
         ).value
     except x509.ExtensionNotFound:
@@ -351,7 +376,7 @@ def _validate_leaf_certificate(leaf: Certificate) -> None:
         raise InvalidLeafCertificateError('Leaf certificate must not have CA flag set to true')
 
     try:
-        key_usage = leaf.extensions.get_extension_for_oid(ExtensionOID.KEY_USAGE).value
+        key_usage = extensions.get_extension_for_oid(ExtensionOID.KEY_USAGE).value
     except x509.ExtensionNotFound:
         raise InvalidLeafCertificateError('Leaf certificate must have KeyUsage extension')
 
@@ -370,8 +395,9 @@ def _validate_leaf_certificate(leaf: Certificate) -> None:
 
 
 def _validate_intermediate_certificate(cert: Certificate) -> None:
+    extensions = _parse_extensions(cert, InvalidIntermediateCertificateError)
     try:
-        basic_constraints = cert.extensions.get_extension_for_oid(
+        basic_constraints = extensions.get_extension_for_oid(
             ExtensionOID.BASIC_CONSTRAINTS
         ).value
     except x509.ExtensionNotFound:
@@ -385,7 +411,7 @@ def _validate_intermediate_certificate(cert: Certificate) -> None:
         )
 
     try:
-        key_usage = cert.extensions.get_extension_for_oid(ExtensionOID.KEY_USAGE).value
+        key_usage = extensions.get_extension_for_oid(ExtensionOID.KEY_USAGE).value
     except x509.ExtensionNotFound:
         raise InvalidIntermediateCertificateError(
             'Intermediate certificate must have KeyUsage extension'
