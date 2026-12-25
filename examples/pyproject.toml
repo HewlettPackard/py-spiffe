@@ -7,7 +7,7 @@ requires-python = ">=3.10"
 dependencies = [
   "spiffe",
   "spiffe-tls",
-  "httpx>=0.28,<0.29",
+  "httpx>=0.28,<0.30",
 ]
 
 [project.scripts]
