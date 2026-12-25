@@ -6,7 +6,7 @@ TLS and mutual TLS (mTLS) with [SPIFFE](https://spiffe.io) identities, built on
 `X509Source` of the [`spiffe`](https://pypi.org/project/spiffe/) package, which keeps them current as they rotate.
 
 The package is experimental and part of [py-spiffe](https://github.com/HewlettPackard/py-spiffe).
-It requires Python 3.10 or later, and CI tests it with Python 3.10 to 3.13 on Linux x86_64.
+It requires Python 3.10 or later, and CI tests it with Python 3.10 to 3.15 on Linux x86_64.
 
 ## Key Features
 

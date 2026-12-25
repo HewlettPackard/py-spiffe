@@ -11,6 +11,8 @@ classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
 ]
 dependencies = [
   "spiffe>=0.4.2,<0.5.0",
@@ -26,7 +28,6 @@ Issues = "https://github.com/HewlettPackard/py-spiffe/issues"
 [dependency-groups]
 dev = [
   "httpx>=0.28,<0.29",
-  "mypy-protobuf>=5,<6",
   "types-pyOpenSSL>=24.1,<25",
   "testutils",
 ]

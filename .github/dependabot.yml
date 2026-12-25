@@ -27,7 +27,6 @@ updates:
         patterns:
           - "ruff"
           - "mypy"
-          - "mypy-protobuf"
           - "pre-commit"
           - "pytest"
           - "pytest-mock"
@@ -51,7 +50,6 @@ updates:
         patterns:
           - "ruff"
           - "mypy"
-          - "mypy-protobuf"
           - "pre-commit"
           - "pytest"
           - "pytest-mock"

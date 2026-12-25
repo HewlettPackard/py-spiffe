@@ -43,7 +43,7 @@ To run one step at a time:
 | `./dev test` | Runs the unit tests and the examples in docstrings, package READMEs and the testing guide |
 | `./dev compile-proto` | Regenerates the gRPC code after a change to `workload.proto` |
 
-All of them except `compile-proto` accept package names, for example `./dev test spiffe`. CI tests Python 3.10 to 3.13.
+All of them except `compile-proto` accept package names, for example `./dev test spiffe`. CI tests Python 3.10 to 3.15.
 To use one of those versions, set `UV_PYTHON`, for example `UV_PYTHON=3.10 ./dev all`.
 
 The Python examples in the package READMEs run as tests, exactly as shown. When you add one, add a check for it to

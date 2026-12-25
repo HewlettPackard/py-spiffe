@@ -23,7 +23,7 @@ import traceback
 from pathlib import Path
 
 import pytest
-from typing import Any, Dict, Optional, get_args, get_type_hints
+from typing import Any, Dict, List, Optional, get_args, get_type_hints
 from pytest_mock import MockerFixture
 from cryptography.exceptions import InternalError, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
@@ -384,8 +384,8 @@ def test_parse_rejects_a_set_with_an_entry_that_is_not_an_object(entry: object) 
     'document',
     [
         pytest.param(b'\xff', id='invalid UTF-8'),
-        pytest.param(b'[' * 200_000, id='nested arrays'),
-        pytest.param(b'{"keys": ' * 200_000, id='nested objects'),
+        pytest.param(b'[' * 200_000, id='unclosed arrays'),
+        pytest.param(b'{"keys": ' * 200_000, id='unclosed objects'),
     ],
 )
 def test_parse_rejects_a_document_that_json_cannot_load(document: bytes) -> None:
@@ -393,6 +393,16 @@ def test_parse_rejects_a_document_that_json_cannot_load(document: bytes) -> None
         JwtBundle.parse(trust_domain, document)
 
     assert error.value.__cause__ is not None
+
+
+def test_parse_rejects_a_document_for_which_json_raises_recursion_error(
+    too_deep_json: List[object],
+) -> None:
+    with pytest.raises(ParseJWTBundleError, match='does not represent a valid jwks') as error:
+        JwtBundle.parse(trust_domain, b'{"keys": [], "x": "too-deep"}')
+
+    assert isinstance(error.value.__cause__, RecursionError)
+    assert len(too_deep_json) == 1
 
 
 def test_parse_rejects_an_integer_with_too_many_digits() -> None:
