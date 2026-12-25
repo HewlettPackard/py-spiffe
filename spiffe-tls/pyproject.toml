@@ -27,7 +27,7 @@ Issues = "https://github.com/HewlettPackard/py-spiffe/issues"
 
 [dependency-groups]
 dev = [
-  "httpx>=0.28,<0.29",
+  "httpx>=0.28,<0.30",
   "types-pyOpenSSL>=24.1,<25",
   "testutils",
 ]
