@@ -64,9 +64,10 @@ When the workload receives more than one X.509-SVID, pass an `svid_picker` to ch
 at startup.
 
 If the picker raises, the source closes permanently, and a later update doesn't reopen it. The
-`spiffe.workloadapi.x509_source` logger reports it as an `ERROR`; the client's logger doesn't. Renaming or removing the
-expected hint at runtime therefore takes the source, and any TLS context built on it, out of service until the process
-creates a new source. Raise a descriptive error when no SVID matches:
+`spiffe.workloadapi.x509_source` logger reports it as an `ERROR`; the client's logger does so only for an exception
+outside `Exception`, such as `SystemExit`. Renaming or removing the expected hint at runtime therefore takes the source,
+and any TLS context built on it, out of service until the process creates a new source. Raise a descriptive error when
+no SVID matches:
 
 ```python
 from spiffe import X509Source

@@ -36,7 +36,7 @@ from typing import Callable, Iterator, List, Mapping, Optional, Sequence, Tuple,
 import grpc
 from OpenSSL import SSL, crypto
 
-from spiffe import X509Source
+from spiffe import X509Source, X509Svid
 from spiffe._proto import workload_pb2
 from spiffe.workloadapi.workload_api_client import WorkloadApiClient
 from spiffetls import ListenOptions, SpiffeSSLContext, dial, listen
@@ -115,7 +115,11 @@ def x509_response(
 class ScriptedSource:
     """A real X509Source fed by a ScriptedStub."""
 
-    def __init__(self, first: workload_pb2.X509SVIDResponse) -> None:
+    def __init__(
+        self,
+        first: workload_pb2.X509SVIDResponse,
+        svid_picker: Optional[Callable[[List[X509Svid]], X509Svid]] = None,
+    ) -> None:
         self._stub = ScriptedStub()
         self._stub.events.put(first)
         client = WorkloadApiClient.__new__(WorkloadApiClient)
@@ -124,7 +128,9 @@ class ScriptedSource:
         client._lock = threading.Lock()  # pyright: ignore[reportPrivateUsage]
         client._spiffe_workload_api_stub = self._stub  # type: ignore[assignment] # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
         client._channel = None  # type: ignore[assignment] # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
-        self.source = X509Source(workload_api_client=client, timeout_in_seconds=_TIMEOUT)
+        self.source = X509Source(
+            workload_api_client=client, timeout_in_seconds=_TIMEOUT, svid_picker=svid_picker
+        )
 
     def enqueue(self, response: workload_pb2.X509SVIDResponse) -> None:
         """Queues an update without waiting for the source to apply it."""

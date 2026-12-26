@@ -20,6 +20,7 @@ from fractions import Fraction
 import math
 import os
 import threading
+from contextlib import suppress
 from typing import (
     Optional,
     List,
@@ -37,7 +38,7 @@ from typing import (
 import grpc
 from grpc import StatusCode
 
-from spiffe._logging import ContainedLogger
+from spiffe._logging import ContainedLogger, error_text
 from spiffe.bundle.jwt_bundle.jwt_bundle import JwtBundle
 from spiffe.bundle.jwt_bundle.jwt_bundle_set import JwtBundleSet
 from spiffe.bundle.x509_bundle.x509_bundle import X509Bundle
@@ -607,6 +608,8 @@ class WorkloadApiClient:
 
         This method asynchronously listens for X.509 context updates, invoking `on_success` with each new context received.
         If an error occurs during streaming or processing, `on_error` is called with the encountered exception.
+        An exception outside `Exception` from `on_success`, such as `SystemExit`, is also reported to `on_error` and
+        then ends the watcher thread.
 
         While the watcher remains active, a normal end of the response stream is not treated as permanent completion.
         When `retry_connect` is True, the client reconnects according to `retry_policy` (retry/backoff state resets only
@@ -654,6 +657,8 @@ class WorkloadApiClient:
 
         This method asynchronously listens for Jwt Bundles updates, invoking `on_success` with each new update received.
         If an error occurs during streaming or processing, `on_error` is called with the encountered exception.
+        An exception outside `Exception` from `on_success`, such as `SystemExit`, is also reported to `on_error` and
+        then ends the watcher thread.
 
         While the watcher remains active, a normal end of the response stream is not treated as permanent completion.
         When `retry_connect` is True, the client reconnects according to `retry_policy` (retry/backoff state resets only
@@ -758,6 +763,7 @@ class WorkloadApiClient:
         on_error: Callable[[Exception], None],
     ) -> None:
         watch_log = _WatchLog(watched)
+        reported = False
 
         # Closing the client ends its watches on purpose, so neither of these logs anything then.
 
@@ -766,6 +772,8 @@ class WorkloadApiClient:
                 watch_log.stream_lost(cause)
 
         def end(cause: str, message: str) -> None:
+            nonlocal reported
+            reported = True
             # The message can hold text of the callbacks or of the response, so only on_error gets
             # it. Read _closed before that call, which may close the client because of the error.
             client_closed = self._closed
@@ -776,6 +784,38 @@ class WorkloadApiClient:
                 if not client_closed:
                     watch_log.watch_ended(cause)
 
+        try:
+            self._run_watch(
+                start,
+                process,
+                cancel_handler,
+                retry_handler,
+                on_success,
+                watch_log.response_accepted,
+                lose,
+                end,
+            )
+        except BaseException as err:
+            # The loop reports each Exception it handles. This is what it doesn't handle, such as
+            # SystemExit from a callback, or what on_error raised after a report.
+            if not reported and not cancel_handler.is_cancelled():
+                # Whatever reporting raises must not replace err. Its text alone can be empty or just
+                # a number, so use its repr.
+                with suppress(BaseException):
+                    end(type(err).__name__, error_text(err, repr))
+            raise
+
+    def _run_watch(
+        self,
+        start: Callable[[], _CancelableIterator[_TResponse]],
+        process: Callable[[_TResponse], _T],
+        cancel_handler: StreamCancelHandler,
+        retry_handler: Optional[RetryHandler],
+        on_success: Callable[[_T], object],
+        response_accepted: Callable[[], None],
+        lose: Callable[[str], None],
+        end: Callable[[str, str], None],
+    ) -> None:
         while True:
             if cancel_handler.is_cancelled():
                 break
@@ -792,7 +832,7 @@ class WorkloadApiClient:
                     if retry_handler:
                         retry_handler.reset()
                     if not cancel_handler.is_cancelled():
-                        watch_log.response_accepted()
+                        response_accepted()
 
                 if not self._reconnect_after_stream_end(
                     cancel_handler, retry_handler, lose, end
@@ -814,13 +854,13 @@ class WorkloadApiClient:
                         break
                 except Exception as err:
                     if not cancel_handler.is_cancelled():
-                        end(type(err).__name__, str(err))
+                        end(type(err).__name__, error_text(err))
                     break
 
             except Exception as err:
                 if cancel_handler.is_cancelled():
                     break
-                end(type(err).__name__, str(err))
+                end(type(err).__name__, error_text(err))
                 break  # Exit on unexpected errors
 
     @staticmethod

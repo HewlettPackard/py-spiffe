@@ -16,14 +16,15 @@ under the License.
 
 import threading
 import warnings
+from contextlib import suppress
 from typing import Optional, Callable, List, FrozenSet, Tuple, cast
 
-from spiffe._logging import ContainedLogger
+from spiffe._logging import ContainedLogger, error_text
 from spiffe.bundle.x509_bundle.x509_bundle_set import X509BundleSet
 from spiffe.bundle.x509_bundle.x509_bundle import X509Bundle
 from spiffe.spiffe_id.spiffe_id import TrustDomain
 from spiffe.svid.x509_svid import X509Svid
-from spiffe.workloadapi.errors import X509SourceError
+from spiffe.workloadapi.errors import X509SourceError, WorkloadApiError
 from spiffe.workloadapi.workload_api_client import (
     SOURCE_CLOSED,
     StreamCancelHandler,
@@ -67,8 +68,8 @@ class X509Source:
            If the constructor raises, including on KeyboardInterrupt or SystemExit while it waits, it closes the
            source first; a client that was passed in stays open.
 
-           If the Workload API returns an unretryable error, the source closes itself, with the same effect as
-           close().
+           If the Workload API returns an unretryable error, or the thread that applies updates ends because of
+           an exception, the source closes itself, with the same effect as close().
 
 
         Args:
@@ -88,9 +89,10 @@ class X509Source:
             svid_picker: Function to choose the X.509 SVID from the list returned by the Workload API,
                     for example by `X509Svid.hint`. If it is not set, the default SVID is picked.
                     The picker is called on every Workload API update, not only during initialization.
-                    If it raises at any time, the X509Source fails closed: it is closed permanently and
-                    does not recover when a later update would match again, so any TLS context built on
-                    it (for example with spiffe-tls) stops working until a new source is created.
+                    If it raises at any time, including SystemExit or another exception outside Exception,
+                    the X509Source fails closed: it is closed permanently and does not recover when a later
+                    update would match again, so any TLS context built on it (for example with spiffe-tls)
+                    stops working until a new source is created.
 
         Returns:
             X509Source: New X509Source object, initialized with the X509Context fetched from the Workload API.
@@ -100,7 +102,8 @@ class X509Source:
                            SPIFFE_ENDPOINT_SOCKET is set.
 
             X509SourceError: If timeout_in_seconds passes before the first update, the Workload API returns an
-                             unretryable error, or svid_picker raises.
+                             unretryable error, svid_picker raises, or the source can't start receiving
+                             updates, for example because no thread can start.
         """
         self._initialization_event = threading.Event()
         self._error: Optional[Exception] = None
@@ -120,7 +123,10 @@ class X509Source:
 
         try:
             # Start the watcher in a separate thread
-            threading.Thread(target=self._start_watcher, daemon=True).start()
+            try:
+                threading.Thread(target=self._start_watcher, daemon=True).start()
+            except Exception as err:
+                self._on_error(err)
 
             # Wait for the first update or an error
             initialized = self._initialization_event.wait(timeout=timeout_in_seconds)
@@ -134,7 +140,7 @@ class X509Source:
             if self._error is not None:
                 self.close()
                 raise X509SourceError(
-                    f"Failed to create X509Source: {self._error}"
+                    f"Failed to create X509Source: {error_text(self._error)}"
                 ) from self._error
         except BaseException:
             # The caller gets no source to close, so release what this one started even when
@@ -321,7 +327,7 @@ class X509Source:
                 )
 
     def is_closed(self) -> bool:
-        """Returns whether the source is closed, by close() or after an unretryable Workload API error.
+        """Returns whether the source is closed, by close() or after an error that ended its updates.
 
         See close() for how a closed source behaves.
         """
@@ -335,6 +341,10 @@ class X509Source:
         The callback runs without internal locks held, so it may call close(),
         subscribe_for_updates and unsubscribe_for_updates. Subscribing to a closed source
         succeeds, but the callback is never called.
+
+        An Exception from the callback is logged, and the source keeps updating. Any other exception, such as
+        SystemExit or asyncio.CancelledError, ends the thread that applies updates, so the source closes
+        permanently.
 
         Args:
             callback (Callable[[], None]): The callback function to register.
@@ -361,11 +371,21 @@ class X509Source:
             self._subscribers = tuple(subscribers)
 
     def _start_watcher(self) -> None:
-        cancel_handler = self._workload_api_client.stream_x509_contexts(
-            # The client's public signature says None; only its watch loop reads the result.
-            cast(Callable[[X509Context], None], self._on_update),
-            self._on_error,
-        )
+        try:
+            cancel_handler = self._workload_api_client.stream_x509_contexts(
+                # The client's public signature says None; only its watch loop reads the result.
+                cast(Callable[[X509Context], None], self._on_update),
+                self._on_error,
+            )
+        except Exception as err:
+            # No watch started, so nothing else reports it to the constructor.
+            self._on_error(err)
+            return
+        except BaseException as err:
+            # Whatever reporting raises must not replace err.
+            with suppress(BaseException):
+                self._on_error(WorkloadApiError(error_text(err, repr)))
+            raise
         self._set_client_cancel_handler(cancel_handler)
 
     def _on_update(self, x509_context: X509Context) -> object:
@@ -384,7 +404,7 @@ class X509Source:
                 else x509_context.default_svid
             )
         except Exception as err:
-            wrapped_err = Exception(f"Failed to pick X509 SVID: {err}")
+            wrapped_err = Exception(f"Failed to pick X509 SVID: {error_text(err)}")
             self._on_error(wrapped_err)
             return
 
@@ -417,6 +437,7 @@ class X509Source:
             try:
                 callback()
             except Exception as err:
+                # Anything else, such as SystemExit, ends the watch, which closes the source.
                 _logger.exception('An error occurred while notifying a subscriber: %s', err)
 
     def _on_error(self, error: Exception) -> None:
