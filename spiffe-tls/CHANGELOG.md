@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- Uploads through a `SpiffeSSLContext` failed with `OpenSSL.SSL.WantWriteError` when the send buffer filled on a socket with a timeout. This affected synchronous `httpx` with its default timeout, typically for bodies of 1 MiB or more. In 0.5.2, `httpx.Timeout(5.0, write=None)` avoids the error, without a limit on writes. Reads, `send` and the client handshake now wait as in the standard library, each within one timeout. Before, every wait of a read or a handshake got the full timeout, so a slow handshake that used to complete can now time out. Where a closed connection raised `OpenSSL.SSL.SysCallError` or `OpenSSL.SSL.ZeroReturnError`, an `OSError` that `httpx` translates is raised instead.
 - A closed listener stayed subscribed to its `X509Source` and rebuilt its TLS context on every update until it was garbage collected. `close()` now ends the subscription.
 - `listen()` could leave its socket open until garbage collection when it failed, for example with `OverflowError` for port 65536. It now closes the socket, and an error from closing it no longer replaces the original one.
 - `listen()` and `SpiffeSSLContext()` could stay subscribed to the `X509Source` if `KeyboardInterrupt` arrived while they were subscribing. They now unsubscribe.

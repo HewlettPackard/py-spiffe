@@ -46,10 +46,19 @@ from __future__ import annotations
 import dataclasses
 import logging
 import ssl
+import time
 import warnings
 from socket import socket as socket_cls
 from socket import timeout
-from typing import TYPE_CHECKING, Callable, Literal, MutableSequence, TypeAlias, overload
+from typing import (
+    TYPE_CHECKING,
+    Callable,
+    Literal,
+    MutableSequence,
+    TypeAlias,
+    TypeVar,
+    overload,
+)
 
 import OpenSSL.SSL
 from cryptography import x509
@@ -121,6 +130,8 @@ _PeerCertRetType: TypeAlias = _PeerCertRetDictType | bytes | None
 SSL_WRITE_BLOCKSIZE = 16384
 
 _logger: logging.Logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 
 def _dnsname_to_stdlib(name: str) -> str | None:
@@ -215,6 +226,56 @@ def get_subj_alt_name(peer_cert: X509) -> list[tuple[str, str]]:
     return names
 
 
+class _Deadline:
+    """The time that one operation on a socket may take, from the socket's timeout.
+
+    All the waits of the operation share it, as in ssl.SSLSocket. With restart_on_write, it
+    starts again whenever the socket accepts more data, so only a peer that stops reading
+    exceeds it.
+    """
+
+    def __init__(self, sock: socket_cls, restart_on_write: bool = False) -> None:
+        self._sock = sock
+        self._timeout = sock.gettimeout()
+        self._restart_on_write = restart_on_write
+        self._start()
+
+    def _start(self) -> None:
+        self._at = None if self._timeout is None else time.monotonic() + self._timeout
+
+    def run(self, call: Callable[[], _T], timeout_message: str) -> _T:
+        """Repeats a pyOpenSSL call until it no longer has to wait for the socket.
+
+        On a socket with a timeout, pyOpenSSL raises WantReadError or WantWriteError instead of
+        waiting. Reads and writes can raise either, because a server's handshake runs in its
+        first one. After WantWriteError, OpenSSL needs the same data again, so call has to pass
+        the same arguments every time.
+
+        Raises:
+            timeout: If the time is up and the call still has to wait.
+            OpenSSL.SSL.WantReadError, OpenSSL.SSL.WantWriteError: On a nonblocking socket.
+        """
+        while True:
+            try:
+                return call()
+            except (OpenSSL.SSL.WantReadError, OpenSSL.SSL.WantWriteError) as e:
+                if self._timeout == 0:
+                    raise
+                left = None if self._at is None else self._at - time.monotonic()
+                read = isinstance(e, OpenSSL.SSL.WantReadError)
+                # A negative time would make poll() wait forever.
+                if (left is not None and left <= 0) or not util.wait_for_socket(
+                    self._sock, read=read, write=not read, timeout=left
+                ):
+                    raise timeout(timeout_message) from e
+                if self._restart_on_write and not read:
+                    self._start()
+
+
+def _connection_closed() -> ssl.SSLError:
+    return ssl.SSLZeroReturnError(ssl.SSL_ERROR_ZERO_RETURN, "TLS connection has been closed")
+
+
 class WrappedSocket:
     """API-compatibility wrapper for Python OpenSSL's Connection class.
 
@@ -272,27 +333,25 @@ class WrappedSocket:
             timeout: If a timeout occurs.
         """
         try:
-            data = self.connection.recv(bufsiz, flags)
+            return _Deadline(self.socket).run(
+                lambda: self.connection.recv(bufsiz, flags), "The read operation timed out"
+            )
         except OpenSSL.SSL.SysCallError as e:
             if self.suppress_ragged_eofs and e.args == (-1, "Unexpected EOF"):
                 return b""
             else:
                 raise OSError(e.args[0], str(e)) from e
-        except OpenSSL.SSL.ZeroReturnError:
+        except OpenSSL.SSL.ZeroReturnError as e:
             if self.connection.get_shutdown() == OpenSSL.SSL.RECEIVED_SHUTDOWN:
                 return b""
             else:
-                raise
+                raise _connection_closed() from e
         except OpenSSL.SSL.WantReadError as e:
-            if not util.wait_for_read(self.socket, self.socket.gettimeout()):
-                raise timeout("The read operation timed out") from e
-            else:
-                return self.recv(bufsiz, flags)
+            # The socket is nonblocking.
+            raise timeout("The read operation timed out") from e
         # TLS 1.3 post-handshake authentication
         except OpenSSL.SSL.Error as e:
             raise ssl.SSLError(f"read error: {e!r}") from e
-        else:
-            return data
 
     def recv_into(
         self,
@@ -316,22 +375,23 @@ class WrappedSocket:
             timeout: If a timeout occurs.
         """
         try:
-            return self.connection.recv_into(buffer, nbytes, flags)
+            return _Deadline(self.socket).run(
+                lambda: self.connection.recv_into(buffer, nbytes, flags),
+                "The read operation timed out",
+            )
         except OpenSSL.SSL.SysCallError as e:
             if self.suppress_ragged_eofs and e.args == (-1, "Unexpected EOF"):
                 return 0
             else:
                 raise OSError(e.args[0], str(e)) from e
-        except OpenSSL.SSL.ZeroReturnError:
+        except OpenSSL.SSL.ZeroReturnError as e:
             if self.connection.get_shutdown() == OpenSSL.SSL.RECEIVED_SHUTDOWN:
                 return 0
             else:
-                raise
+                raise _connection_closed() from e
         except OpenSSL.SSL.WantReadError as e:
-            if not util.wait_for_read(self.socket, self.socket.gettimeout()):
-                raise timeout("The read operation timed out") from e
-            else:
-                return self.recv_into(buffer, nbytes, flags)
+            # The socket is nonblocking.
+            raise timeout("The read operation timed out") from e
         # TLS 1.3 post-handshake authentication
         except OpenSSL.SSL.Error as e:
             raise ssl.SSLError(f"read error: {e!r}") from e
@@ -344,51 +404,61 @@ class WrappedSocket:
         """
         return self.socket.settimeout(timeout)
 
-    def _send_until_done(self, data: bytes) -> int:
-        """Send data until complete or timeout.
-
-        Args:
-            data: The data to send.
-
-        Returns:
-            The number of bytes sent.
-
-        Raises:
-            OSError: If a system call error occurs.
-            timeout: If a timeout occurs.
-        """
-        while True:
-            try:
-                return self.connection.send(data)
-            except OpenSSL.SSL.WantWriteError as e:
-                if not util.wait_for_write(self.socket, self.socket.gettimeout()):
-                    raise timeout() from e
-                continue
-            except OpenSSL.SSL.SysCallError as e:
-                raise OSError(e.args[0], str(e)) from e
+    def _write(self, data: bytes, flags: int = 0, restart_on_write: bool = False) -> int:
+        """Send what one pyOpenSSL call accepts, with the errors of ssl.SSLSocket."""
+        try:
+            return _Deadline(self.socket, restart_on_write).run(
+                lambda: self.connection.send(data, flags), "The write operation timed out"
+            )
+        except OpenSSL.SSL.SysCallError as e:
+            raise OSError(e.args[0], str(e)) from e
+        except OpenSSL.SSL.ZeroReturnError as e:
+            # The peer closed during a handshake that the first write drives.
+            raise _connection_closed() from e
 
     def sendall(self, data: bytes) -> None:
         """Send all data to the socket.
 
+        The socket's timeout starts again whenever the socket accepts part of the data.
+
+        After a timeout, the connection has to be closed. Part of the data may have been sent,
+        and a later write could report success but send the rest of this data instead of its own.
+
         Args:
             data: The data to send.
+
+        Raises:
+            OSError: If a system call error occurs or the connection is closed.
+            timeout: If a timeout occurs.
         """
         total_sent = 0
         while total_sent < len(data):
-            sent = self._send_until_done(data[total_sent : total_sent + SSL_WRITE_BLOCKSIZE])
-            total_sent += sent
+            chunk = data[total_sent : total_sent + SSL_WRITE_BLOCKSIZE]
+            try:
+                total_sent += self._write(chunk, restart_on_write=True)
+            except OpenSSL.SSL.WantWriteError as e:
+                # The socket is nonblocking.
+                raise timeout("The write operation timed out") from e
 
     def send(self, data: bytes, flags: int = 0) -> int:
         """Send data to the socket.
+
+        After a timeout, the connection has to be closed. Part of the data may have been sent,
+        and a later write could report success but send the rest of this data instead of its own.
 
         Args:
             data: The data to send.
             flags: Optional flags for the send operation.
 
         Returns:
-            The number of bytes sent.
+            The number of bytes sent, which can be less than the length of the data.
+
+        Raises:
+            OSError: If a system call error occurs or the connection is closed.
+            timeout: If a timeout occurs.
+            OpenSSL.SSL.WantWriteError: If the socket is nonblocking and its send buffer is full.
         """
-        return self.connection.send(data, flags)
+        return self._write(data, flags)
 
     def shutdown(self, how: int) -> None:
         """Shutdown the socket connection.
@@ -790,16 +860,13 @@ class SpiffeSSLContext:
             cnx.set_connect_state()
 
         if do_handshake_on_connect and not server_side:
-            while True:
-                try:
-                    cnx.do_handshake()
-                except OpenSSL.SSL.WantReadError as e:
-                    if not util.wait_for_read(sock, sock.gettimeout()):
-                        raise timeout("select timed out") from e
-                    continue
-                except OpenSSL.SSL.Error as e:
-                    raise ssl.SSLError(f"bad handshake: {e!r}") from e
-                break
+            try:
+                _Deadline(sock).run(cnx.do_handshake, "select timed out")
+            except OpenSSL.SSL.WantReadError as e:
+                # The socket is nonblocking.
+                raise timeout("select timed out") from e
+            except OpenSSL.SSL.Error as e:
+                raise ssl.SSLError(f"bad handshake: {e!r}") from e
 
         # Only a server-side socket can be a listener that accepts connections. A client
         # socket keeps no reference to this context.
