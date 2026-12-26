@@ -107,6 +107,10 @@ with (
     response.raise_for_status()
 ```
 
+The write timeout of `httpx`, 5 seconds by default, covers each part of an upload that the socket accepts, not the whole
+upload. If a part takes longer, for example over a slow link, `httpx` raises `httpx.WriteTimeout`. Set a longer timeout
+with `timeout=httpx.Timeout(5.0, write=60.0)`.
+
 `SpiffeSSLContext` follows the `X509Source` as X.509-SVIDs and bundles rotate. Each update builds a new context for new
 connections; connections that already exist keep theirs.
 
