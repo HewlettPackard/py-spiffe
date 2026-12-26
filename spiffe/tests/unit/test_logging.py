@@ -14,6 +14,7 @@ License for the specific language governing permissions and limitations
 under the License.
 """
 
+import asyncio
 import logging
 import re
 import sys
@@ -78,6 +79,22 @@ def test_argument_that_cannot_be_formatted_does_not_raise() -> None:
         logger.removeHandler(handler)
 
     assert formatted == ['next']
+
+
+@pytest.mark.parametrize('raised', (RuntimeError, SystemExit, asyncio.CancelledError))
+def test_exception_without_text_is_logged_as_its_type(
+    raised: type[BaseException], caplog: pytest.LogCaptureFixture
+) -> None:
+    class Unprintable(ValueError):
+        def __str__(self) -> str:
+            raise raised('no str')
+
+    try:
+        raise Unprintable()
+    except ValueError as err:
+        _logger.exception('failed: %s', err)
+
+    assert [r.getMessage() for r in caplog.records] == ['failed: Unprintable']
 
 
 @pytest.mark.parametrize('raise_exceptions', (True, False))

@@ -761,6 +761,39 @@ def test_withdrawn_federated_bundle_stops_authenticating(
         server.close()
 
 
+def test_exit_on_the_update_that_withdraws_a_federated_bundle_stops_authenticating(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    withdrawn = threading.Event()
+    watcher_left = threading.Event()
+
+    def pick(svids: List[X509Svid]) -> X509Svid:
+        if withdrawn.is_set():
+            raise SystemExit("no matching SVID")
+        return svids[0]
+
+    def on_thread_exit(_: threading.ExceptHookArgs) -> None:
+        watcher_left.set()
+
+    monkeypatch.setattr(threading, "excepthook", on_thread_exit)
+    scripted = ScriptedSource(
+        x509_response(OWN, OWN_ID, [CA_A], {"b.test": [CA_B]}), svid_picker=pick
+    )
+    peer = ACCEPTED_PEERS["federated-domain"]
+    verdicts, server = _long_lived_verdicts(scripted.source)
+    try:
+        assert verdicts(peer) == (True, True)
+
+        withdrawn.set()
+        scripted.enqueue(x509_response(OWN, OWN_ID, [CA_A]))
+        assert watcher_left.wait(10), "the watcher did not end"
+
+        assert verdicts(peer) == (False, False)
+    finally:
+        server.close()
+        scripted.source.close()
+
+
 def test_added_federated_bundle_starts_authenticating() -> None:
     scripted = _snapshot(federated=False)
     peer = ACCEPTED_PEERS["federated-domain"]

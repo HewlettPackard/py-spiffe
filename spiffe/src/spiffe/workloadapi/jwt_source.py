@@ -16,10 +16,11 @@ under the License.
 
 import threading
 import warnings
+from contextlib import suppress
 from typing import Optional, Set, Callable, List, FrozenSet, Tuple, cast
 
 from spiffe.spiffe_id.spiffe_id import SpiffeId
-from spiffe._logging import ContainedLogger
+from spiffe._logging import ContainedLogger, error_text
 from spiffe.bundle.jwt_bundle.jwt_bundle import JwtBundle
 from spiffe.bundle.jwt_bundle.jwt_bundle_set import JwtBundleSet
 from spiffe.spiffe_id.spiffe_id import TrustDomain
@@ -29,7 +30,7 @@ from spiffe.workloadapi.workload_api_client import (
     StreamCancelHandler,
     WorkloadApiClient,
 )
-from spiffe.workloadapi.errors import JwtSourceError
+from spiffe.workloadapi.errors import JwtSourceError, WorkloadApiError
 from spiffe.errors import ArgumentError
 
 """
@@ -63,8 +64,8 @@ class JwtSource:
            client and the socket file doesn't exist, it raises ArgumentError at once, whatever the timeout.
            If the constructor raises, including on KeyboardInterrupt or SystemExit while it waits, it closes the
            source first; a client that was passed in stays open.
-           If the Workload API returns an unretryable error, the source closes itself, with the same effect as
-           close().
+           If the Workload API returns an unretryable error, or the thread that applies updates ends because of
+           an exception, the source closes itself, with the same effect as close().
 
         Args:
             workload_api_client: A WorkloadApiClient object that will be used to fetch the JWT materials from the Workload API.
@@ -84,8 +85,9 @@ class JwtSource:
         Raises:
             ArgumentError: If the address is invalid, its socket file doesn't exist, or neither socket_path nor
                            SPIFFE_ENDPOINT_SOCKET is set.
-            JwtSourceError: If timeout_in_seconds passes before the first update, or the Workload API returns an
-                            unretryable error.
+            JwtSourceError: If timeout_in_seconds passes before the first update, the Workload API returns an
+                            unretryable error, or the source can't start receiving updates, for example because no
+                            thread can start.
         """
 
         self._initialization_event = threading.Event()
@@ -107,7 +109,10 @@ class JwtSource:
 
         try:
             # Start the watcher in a separate thread
-            threading.Thread(target=self._start_watcher, daemon=True).start()
+            try:
+                threading.Thread(target=self._start_watcher, daemon=True).start()
+            except Exception as err:
+                self._on_error(err)
 
             # Wait for the first update or an error
             initialized = self._initialization_event.wait(timeout=timeout_in_seconds)
@@ -121,7 +126,7 @@ class JwtSource:
             if self._error is not None:
                 self.close()
                 raise JwtSourceError(
-                    f"Failed to create JwtSource: {self._error}"
+                    f"Failed to create JwtSource: {error_text(self._error)}"
                 ) from self._error
         except BaseException:
             # The caller gets no source to close, so release what this one started even when
@@ -245,7 +250,7 @@ class JwtSource:
             The JwtBundle, or None if the last update had no bundle for the trust domain.
 
         Raises:
-            JwtSourceError: If the source is closed, by close() or after an unretryable Workload API error.
+            JwtSourceError: If the source is closed, by close() or after an error that ended its updates.
         """
         with self._lock:
             if self._error is not None:
@@ -340,7 +345,7 @@ class JwtSource:
                 )
 
     def is_closed(self) -> bool:
-        """Returns whether the source is closed, by close() or after an unretryable Workload API error.
+        """Returns whether the source is closed, by close() or after an error that ended its updates.
 
         See close() for how a closed source behaves.
         """
@@ -354,6 +359,10 @@ class JwtSource:
         The callback runs without internal locks held, so it may call close(),
         subscribe_for_updates and unsubscribe_for_updates. Subscribing to a closed source
         succeeds, but the callback is never called.
+
+        An Exception from the callback is logged, and the source keeps updating. Any other exception, such as
+        SystemExit or asyncio.CancelledError, ends the thread that applies updates, so the source closes
+        permanently.
 
         Args:
             callback (Callable[[], None]): The callback function to register.
@@ -380,11 +389,21 @@ class JwtSource:
             self._subscribers = tuple(subscribers)
 
     def _start_watcher(self) -> None:
-        cancel_handler = self._workload_api_client.stream_jwt_bundles(
-            # The client's public signature says None; only its watch loop reads the result.
-            cast(Callable[[JwtBundleSet], None], self._on_update),
-            self._on_error,
-        )
+        try:
+            cancel_handler = self._workload_api_client.stream_jwt_bundles(
+                # The client's public signature says None; only its watch loop reads the result.
+                cast(Callable[[JwtBundleSet], None], self._on_update),
+                self._on_error,
+            )
+        except Exception as err:
+            # No watch started, so nothing else reports it to the constructor.
+            self._on_error(err)
+            return
+        except BaseException as err:
+            # Whatever reporting raises must not replace err.
+            with suppress(BaseException):
+                self._on_error(WorkloadApiError(error_text(err, repr)))
+            raise
         self._set_client_cancel_handler(cancel_handler)
 
     def _on_update(self, jwt_bundle_set: JwtBundleSet) -> object:
@@ -418,6 +437,7 @@ class JwtSource:
             try:
                 callback()
             except Exception as err:
+                # Anything else, such as SystemExit, ends the watch, which closes the source.
                 _logger.exception('An error occurred while notifying a subscriber: %s', err)
 
     def _on_error(self, error: Exception) -> None:

@@ -63,6 +63,15 @@
   still run its `svid_picker`, or finish calling subscribers, after
   `close()` returns. An error that arrives after closure is logged as a
   warning and no longer changes what the getters report.
+- **Workload API:** `X509Source` and `JwtSource` now close if an
+  `svid_picker`, a subscriber or the processing of an update raises an
+  exception outside `Exception`, such as `SystemExit`. Previously, they
+  stayed open with old bundles, so `spiffe-tls` could keep accepting
+  peers from a trust domain removed since. In that case, and when a
+  thread can't start, a constructor that is still waiting now raises
+  `X509SourceError` or `JwtSourceError`. Previously, it could wait
+  forever or raise `RuntimeError`. The streams of `WorkloadApiClient`
+  now report such exceptions to `on_error`.
 - **Workload API:** An update to `X509Source` or `JwtSource` could
   deadlock if it released the last reference to the previous SVID or
   bundles and a finalizer (`__del__` or a `weakref` callback) then read
