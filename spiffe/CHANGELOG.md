@@ -1,120 +1,110 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.3] - 2027-01-05
 
 ### Security
-- **JWT bundles:** Hardening: `JwtBundle.parse` skips unusable keys and
-  logs their count. Previously, one unusable key could cause `JwtSource`
-  to close. If all keys are skipped, the bundle contains no authorities
-  and validation raises `AuthorityNotFoundError`. Non-object entries and
-  usable keys without a `kid` reject the entire set.
+- **JWT-SVID:** Hardening: `JwtSvid.parse_and_validate` and
+  `JwtSvid.parse_insecure` now raise `InvalidTokenError` for these
+  tokens, which some PyJWT versions accept:
+  - characters outside base64url, such as `=` padding, or more than
+    three segments
+  - a `crit` header that isn't a non-empty array, or that names an
+    extension that is unsupported or missing from the header (PyJWT
+    before 2.12.0)
+  - in `parse_and_validate` only, an `ES256`, `ES384` or `ES512` token
+    whose key is on another curve (PyJWT before 2.11.0)
+
+  `parse_and_validate` already required a valid signature by a key in
+  the bundle. Fetching or validating a token of the first two kinds
+  through `WorkloadApiClient` raises `FetchJwtSvidError` or
+  `ValidateJwtSvidError`.
+- **JWT bundles:** Hardening: `JwtBundle.parse` now skips keys that are
+  unusable because of their type, curve or members, and logs a `WARNING`
+  with their number. Previously, depending on the PyJWT version, one
+  such key could close `JwtSource`. If all keys are skipped, the bundle
+  has no authorities and validation raises `AuthorityNotFoundError`. A
+  usable key without a `kid`, or a key that the local OpenSSL doesn't
+  support, still rejects the whole bundle.
 
 ### Changed
 - **Workload API:** The `spiffe.workloadapi.workload_api_client` logger
-  now reports a lost update stream, including when the agent denies the
-  workload: one `WARNING` for each cause in an outage, `DEBUG` for
-  repeats and `INFO` on recovery. A watch that ends because of an error
-  logs an `ERROR`, in addition to the one that a source already logs. If
-  you alert on the `WARNING`, note that it isn't repeated while the
-  outage lasts.
-- **Documentation:** The `X509Source` accessors return the source's own
-  `X509Bundle` objects, not copies, although `get_x509_context` was
-  documented as a snapshot. Don't mutate them: `add_authority` or
-  `remove_authority` on a returned bundle changes the trust anchors the
-  source returns until the next Workload API update. `spiffe` 0.5.0
-  will return copies or immutable views.
-- **Documentation:** `X509Source.close()` and `JwtSource.close()`
-  return without waiting for the watcher thread to end, and now say so.
-- **Documentation:** `X509Source` and `JwtSource` raise `ArgumentError`
-  at once, even with a timeout, when the Workload API socket file
-  doesn't exist. The documentation said that they wait while the agent
-  is unreachable.
-- **Documentation:** The README shows how to validate a JWT-SVID
-  received from another workload and authorize its SPIFFE ID.
-  `JwtSvid.parse_and_validate` now documents that an unknown `kid`
-  raises `AuthorityNotFoundError` and an empty token `ArgumentError`,
-  which aren't `JwtSvidError`s. Catch `PySpiffeError` around the call to
-  reject every bad token.
+  now reports when the update stream is lost, for example because the
+  agent is unreachable or denies the workload: one `WARNING` for each
+  cause in an outage, not repeated while it lasts, and `INFO` on
+  recovery. Repeats are logged at `DEBUG`. If an error ends the updates
+  for good, it logs an `ERROR`, in addition to the source's own. Only
+  the source logs an `Exception` from an `svid_picker`.
+- **Documentation:** Correct or add these points about `X509Source` and
+  `JwtSource`, whose behavior hasn't changed:
+  - A source created before a process forks never updates in the child
+    and doesn't report it.
+    [Create it in each process](https://github.com/HewlettPackard/py-spiffe/blob/main/spiffe/README.md#preforking-servers-and-multiprocessing).
+  - The `X509Source` accessors, including `get_x509_context`, return the
+    source's own `X509Bundle` objects, not copies. Don't mutate them:
+    `add_authority` and `remove_authority` change the trust anchors that
+    the source returns until the next Workload API update. `spiffe`
+    0.5.0 will return copies or immutable views.
+  - If the Workload API socket file doesn't exist, the constructors
+    raise `ArgumentError` at once, even with a timeout.
+- **Documentation:** Show how to
+  [validate a JWT-SVID and authorize its SPIFFE ID](https://github.com/HewlettPackard/py-spiffe/blob/main/spiffe/README.md#validate-a-token-you-receive).
+  Catch `PySpiffeError` around `JwtSvid.parse_and_validate` to reject
+  every bad token: `AuthorityNotFoundError` (unknown `kid`) and
+  `ArgumentError` (empty token) aren't `JwtSvidError`s.
 - **Documentation:** Add a guide to
-  [testing without SPIRE](https://github.com/HewlettPackard/py-spiffe/blob/main/docs/testing-without-spire.md):
-  authorization rules, JWT-SVID validation, mTLS connections and SVID
-  rotation, with `pytest` and a fake agent.
-- **Documentation:** An `X509Source` or `JwtSource` created before a
-  process forks never updates in the child and doesn't report it.
-  Create it in each process instead, as the README shows for
-  [preforking servers and `multiprocessing`](https://github.com/HewlettPackard/py-spiffe/blob/main/spiffe/README.md#preforking-servers-and-multiprocessing).
+  [testing without SPIRE](https://github.com/HewlettPackard/py-spiffe/blob/main/docs/testing-without-spire.md).
 
 ### Fixed
-- **Workload API:** Exceptions raised by application log filters or
-  handlers no longer stop source updates or propagate from `close()`.
-- **JWT bundles:** `JwtBundle.parse` now accepts an empty `keys`
-  array or `null` with every supported PyJWT version. Previously,
-  PyJWT 2.2.0 through 2.4.0 caused `JwtSource` initialization to
-  fail or an existing source to close on these updates.
-
-  A missing `keys` member or a value of `{}`, `""`, `0` or `false`
-  now raises `ParseJWTBundleError` consistently. PyJWT 2.5.0 and
-  later previously treated these as empty bundles. Such malformed
-  updates close `JwtSource` for all trust domains.
-- **Workload API:** `X509Source` and `JwtSource` could store an update
-  and call subscribers after they had closed, through `close()` or an
-  unretryable Workload API error. A closed source now discards later
-  updates. An update already being applied when the source closes may
-  still run its `svid_picker`, or finish calling subscribers, after
-  `close()` returns. An error that arrives after closure is logged as a
-  warning and no longer changes what the getters report.
 - **Workload API:** `X509Source` and `JwtSource` now close if an
   `svid_picker`, a subscriber or the processing of an update raises an
-  exception outside `Exception`, such as `SystemExit`. Previously, they
-  stayed open with old bundles, so `spiffe-tls` could keep accepting
-  peers from a trust domain removed since. In that case, and when a
-  thread can't start, a constructor that is still waiting now raises
-  `X509SourceError` or `JwtSourceError`. Previously, it could wait
-  forever or raise `RuntimeError`. The streams of `WorkloadApiClient`
-  now report such exceptions to `on_error`.
+  exception outside `Exception`, such as `SystemExit` or
+  `asyncio.CancelledError`. Previously, they stopped updating but stayed
+  open with their last bundles and logged nothing, so `spiffe-tls` could
+  keep accepting peers from a trust domain removed since. The streams of
+  `WorkloadApiClient` now report such exceptions to `on_error`.
+- **Workload API:** If such an exception comes before the first update,
+  or a thread can't start, the constructors of `X509Source` and
+  `JwtSource` now raise `X509SourceError` or `JwtSourceError` at once.
+  Previously, they waited for their timeout, or forever without one, or
+  raised `RuntimeError`.
+- **Parsers:** For some malformed input, the `JwtSvid`, `JwtBundle` and
+  `X509Svid` parsers raised `KeyError`, `TypeError` or other exceptions
+  that `except PySpiffeError` misses. They now raise their documented
+  errors: for example, `JwtSvid.parse_and_validate` raises
+  `InvalidTokenError` when `exp` is missing, `null` or an array.
+- **JWT bundles:** `JwtBundle.parse` now treats `keys` the same with
+  every supported PyJWT version:
+  - An empty array or `null` gives a bundle without authorities. PyJWT
+    2.2.0 through 2.4.0 rejected it, which closed `JwtSource` or made
+    its constructor fail.
+  - A missing `keys`, or a value of `{}`, `""`, `0` or `false`, raises
+    `ParseJWTBundleError`. PyJWT 2.5.0 and later treated these as empty.
+    An entry that isn't an object also raises it; PyJWT 2.15.0 and later
+    skipped it. Such an update closes `JwtSource` for all trust domains.
+- **Workload API:** `X509Source` and `JwtSource` could store an update
+  and call subscribers after they had closed. They now discard later
+  updates, and a later error no longer changes what the getters report.
+  `close()` doesn't wait for an update already being applied, which may
+  still run its `svid_picker` or finish calling subscribers.
 - **Workload API:** An update to `X509Source` or `JwtSource` could
-  deadlock if it released the last reference to the previous SVID or
-  bundles and a finalizer (`__del__` or a `weakref` callback) then read
-  the source. The source stopped updating, and later reads and
-  `close()` blocked. Replaced objects are now released outside the
-  source's lock.
-- **JWT bundles:** `import spiffe` no longer emits
+  deadlock, and block later reads and `close()`, if a finalizer
+  (`__del__` or a `weakref` callback) of the replaced SVID or bundles
+  read the source.
+- **Workload API:** An `Exception` from an application's log filter or
+  handler no longer stops source updates or propagates from `close()`.
+  Other exceptions, such as `SystemExit`, still do both.
+- **JWT bundles:** `import spiffe` no longer emits a
   `CryptographyDeprecationWarning` for DSA with `cryptography` 51.
-  DSA public keys are still accepted as JWT authorities.
-- **JWT-SVID:** `JwtSvid.parse_and_validate` and
-  `JwtSvid.parse_insecure` now raise `InvalidTokenError` for an
-  otherwise valid token that has characters outside base64url in a
-  segment, such as `=` padding, `+`, `/` or whitespace, or more than
-  three segments. Previously they accepted many of these tokens.
-  Fetching or validating such a token through `WorkloadApiClient` now
-  raises `FetchJwtSvidError` or `ValidateJwtSvidError`.
-- **JWT-SVID:** A malformed token could make these two methods raise
-  `KeyError`, `TypeError` or another runtime exception, for example
-  `parse_and_validate` when `exp` was missing, `null` or an array. They
-  now raise the errors they document, `InvalidTokenError` in that case.
-- **JWT-SVID:** `JwtSvid` now makes two checks with every supported
-  PyJWT version. `parse_and_validate` and `parse_insecure` raise
-  `InvalidTokenError` for a token whose `crit` header isn't a non-empty
-  array, or names an extension that is unsupported or missing from the
-  header, which they accepted with PyJWT before 2.12.0.
-  `parse_and_validate` also raises it for an `ES256`, `ES384` or `ES512`
-  token when the key in the bundle is on another curve, which it accepted
-  with PyJWT before 2.11.0. In both cases, `parse_and_validate` still
-  required a valid signature by a key in the bundle.
-- **Parsers:** `JwtBundle.parse`, `X509Svid.parse`, `X509Svid.parse_raw`
-  and `JwtSvid.parse_and_validate` now raise their documented errors for
-  some malformed input that raised exceptions which
-  `except PySpiffeError` misses.
 - **Build:** Building from source now requires `setuptools>=77.0.1`. The
   declared `>=68` allowed versions that can't build the package.
 
 ### Deprecated
-- **Workload API:** Calling `JwtSource.fetch_svid` or `fetch_svids` on a
-  closed `JwtSource` that uses a caller-supplied `WorkloadApiClient` is
-  deprecated and emits a `FutureWarning`. These calls still reach the
-  Workload API; in the next breaking release they will raise, as they
-  already do when the source owns its client. A source also closes
-  itself after an unretryable Workload API error.
+- **Workload API:** Calling `fetch_svid` or `fetch_svids` on a closed
+  `JwtSource` that uses a caller-supplied `WorkloadApiClient` emits a
+  `FutureWarning`. It still reaches the Workload API, but will raise in
+  the next breaking release, as it already does once a source has closed
+  a client of its own. A source also closes itself after an error that
+  ends its updates.
   Migration: fetch while the source is open, or call
   `WorkloadApiClient.fetch_jwt_svid` or `fetch_jwt_svids` directly.
 
