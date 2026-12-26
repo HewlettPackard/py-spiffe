@@ -314,6 +314,36 @@ def build_wheel(package: PackageTasks, directory: Path) -> Path:
     return wheel
 
 
+def build_with_setuptools_floor(package: PackageTasks, sdist: Path) -> None:
+    """Builds a source distribution with the lowest setuptools that the package declares."""
+    pyproject = (ROOT / package.directory / "pyproject.toml").read_text(encoding="utf-8")
+    floor = re.search(r'"setuptools>=([0-9.]+)"', pyproject)
+    if floor is None:
+        raise SystemExit(f"{package.name}: pyproject.toml declares no lowest setuptools")
+    print(f"{package.name}: building with setuptools {floor[1]}", flush=True)
+    with tempfile.TemporaryDirectory(prefix="py-spiffe-floor-") as temporary:
+        constraints = Path(temporary) / "build-constraints.txt"
+        constraints.write_text(f"setuptools=={floor[1]}\n")
+        command = (
+            "uv",
+            "build",
+            "--wheel",
+            "--build-constraints",
+            str(constraints),
+            "--out-dir",
+            temporary,
+            str(sdist),
+        )
+        # Not --quiet, which also drops the reason of a failure.
+        build = subprocess.run(
+            command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        )
+    if build.returncode != 0:
+        raise SystemExit(
+            f"{build.stdout}{package.name}: can't build with setuptools {floor[1]}"
+        )
+
+
 def check_wheel_files(package: PackageTasks, wheel: Path) -> list[str]:
     """Checks that the wheel has every module, stub and py.typed. Returns the module names."""
     source = ROOT / package.directory / "src"
@@ -371,6 +401,9 @@ def test_artifacts(_: argparse.Namespace) -> None:
         directory = Path(temporary)
         constraints = export_constraints(directory)
         wheels = {package.name: build_wheel(package, directory) for package in PYPI_PACKAGES}
+        for package in PYPI_PACKAGES:
+            (sdist,) = wheels[package.name].parent.glob("*.tar.gz")
+            build_with_setuptools_floor(package, sdist)
         test_wheels(wheels, constraints)
 
 
@@ -567,7 +600,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     artifacts_parser = subparsers.add_parser(
         "test-artifacts",
-        help="Build the wheels, import their modules and run the README tests with them",
+        help=(
+            "Build the wheels, also with the lowest setuptools, import their modules "
+            "and run the README tests with them"
+        ),
     )
     artifacts_parser.set_defaults(func=test_artifacts)
 

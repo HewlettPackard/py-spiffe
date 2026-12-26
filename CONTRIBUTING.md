@@ -41,7 +41,7 @@ To run one step at a time:
 | `./dev lint` | Checks formatting, lint rules, types and the links between files of the repository |
 | `./dev build` | Builds the packages into `dist/` |
 | `./dev test` | Runs the unit tests and the examples in docstrings, package READMEs and the testing guide |
-| `./dev test-artifacts` | Builds the wheels, checks that they install and import with only their declared dependencies, and runs the README examples and the testing guide with them |
+| `./dev test-artifacts` | Builds the wheels, checks that they install and import with only their declared dependencies, and runs the README examples and the testing guide with them. Also builds each source distribution with the lowest setuptools its package declares |
 | `./dev compile-proto` | Regenerates the gRPC code after a change to `workload.proto` |
 
 All of them except `test-artifacts` and `compile-proto` accept package names, for example `./dev test spiffe`. CI tests

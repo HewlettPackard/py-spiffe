@@ -16,6 +16,7 @@ under the License.
 
 import subprocess
 from argparse import Namespace
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -102,3 +103,59 @@ def test_package_version(package: tasks.PackageTasks) -> None:
     pyproject = (tasks.ROOT / package.directory / "pyproject.toml").read_text(encoding="utf-8")
 
     assert f'\nversion = "{tasks.package_version(package)}"\n' in pyproject
+
+
+def declare_build_requirement(
+    root: Path, monkeypatch: pytest.MonkeyPatch, requirement: str
+) -> None:
+    """Gives the spiffe package of a new tasks.ROOT this build requirement."""
+    (root / "spiffe").mkdir()
+    (root / "spiffe" / "pyproject.toml").write_text(
+        f'[build-system]\nrequires = ["{requirement}"]\n'
+    )
+    monkeypatch.setattr(tasks, "ROOT", root)
+
+
+def test_build_with_setuptools_floor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    declare_build_requirement(tmp_path, monkeypatch, "setuptools>=77.0.1")
+    builds: list[tuple[str, str]] = []
+
+    def run(command: Sequence[str], **_: object) -> subprocess.CompletedProcess[str]:
+        constraints = Path(command[command.index("--build-constraints") + 1])
+        builds.append((constraints.read_text(), command[-1]))
+        return subprocess.CompletedProcess(command, 0, "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    sdist = tmp_path / "spiffe-0.4.3.tar.gz"
+
+    tasks.build_with_setuptools_floor(tasks.PACKAGES["spiffe"], sdist)
+
+    assert builds == [("setuptools==77.0.1\n", str(sdist))]
+
+
+def test_build_with_setuptools_floor_shows_why_a_build_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    declare_build_requirement(tmp_path, monkeypatch, "setuptools>=77.0.1")
+
+    def run(command: Sequence[str], **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(command, 1, "invalid pyproject.toml\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+    with pytest.raises(SystemExit) as error:
+        tasks.build_with_setuptools_floor(tasks.PACKAGES["spiffe"], tmp_path / "sdist")
+
+    assert str(error.value) == (
+        "invalid pyproject.toml\nspiffe: can't build with setuptools 77.0.1"
+    )
+
+
+@pytest.mark.parametrize("requirement", ["setuptools", "setuptools>=77.0.1,<90"])
+def test_build_with_setuptools_floor_rejects_other_requirements(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requirement: str
+) -> None:
+    declare_build_requirement(tmp_path, monkeypatch, requirement)
+
+    with pytest.raises(SystemExit, match="declares no lowest setuptools"):
+        tasks.build_with_setuptools_floor(tasks.PACKAGES["spiffe"], tmp_path / "sdist")

@@ -96,6 +96,8 @@
   and `JwtSvid.parse_and_validate` now raise their documented errors for
   some malformed input that raised exceptions which
   `except PySpiffeError` misses.
+- **Build:** Building from source now requires `setuptools>=77.0.1`. The
+  declared `>=68` allowed versions that can't build the package.
 
 ### Deprecated
 - **Workload API:** Calling `JwtSource.fetch_svid` or `fetch_svids` on a
