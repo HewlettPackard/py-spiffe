@@ -17,6 +17,7 @@
 - A closed listener stayed subscribed to its `X509Source` and rebuilt its TLS context on every update until it was garbage collected. `close()` now ends the subscription.
 - `listen()` could leave its socket open until garbage collection when it failed, for example with `OverflowError` for port 65536. It now closes the socket, and an error from closing it no longer replaces the original one.
 - `listen()` and `SpiffeSSLContext()` could stay subscribed to the `X509Source` if `KeyboardInterrupt` arrived while they were subscribing. They now unsubscribe.
+- Building from source now requires `setuptools>=77.0.1`. The declared `>=68` allowed versions that can't build the package.
 
 ## [0.5.2] - 2026-12-17
 

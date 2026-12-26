@@ -37,7 +37,7 @@ spiffe = { workspace = true }
 testutils = { workspace = true }
 
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77.0.1"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
