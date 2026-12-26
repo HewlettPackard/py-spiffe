@@ -1,6 +1,6 @@
 [project]
 name = "spiffe"
-version = "0.4.2"
+version = "0.4.3"
 description = "Python library for SPIFFE support"
 readme = "README.md"
 license = "Apache-2.0"
