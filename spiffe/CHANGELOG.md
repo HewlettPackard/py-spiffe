@@ -3,6 +3,16 @@
 ## [Unreleased]
 
 ### Security
+- **X.509:** Fix very slow parsing of DER certificates that contain a
+  very long object identifier. A 100 KB certificate could take over 10
+  seconds, and now takes milliseconds. This concerns certificates from
+  the Workload API and those you pass to `X509Svid` or `X509Bundle`, not
+  the certificates of TLS peers in `spiffe-tls`. The cause is
+  [CVE-2026-59885](https://github.com/pyasn1/pyasn1/security/advisories/GHSA-8ppf-4f7h-5ppj)
+  in `pyasn1` before 0.6.4, which all earlier `spiffe` releases allow.
+  You're affected if your environment or lock file has such a version.
+  With an earlier `spiffe`, upgrade `pyasn1` to 0.6.5, which `spiffe`
+  now requires. It also fixes a milder case of slow certificate parsing.
 - **JWT bundles:** Hardening: `JwtBundle.parse` skips unusable keys and
   logs their count. Previously, one unusable key could cause `JwtSource`
   to close. If all keys are skipped, the bundle contains no authorities
