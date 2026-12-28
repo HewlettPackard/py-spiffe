@@ -52,6 +52,7 @@ from spiffe.utils.certificate_utils import parse_der_certificates, parse_der_pri
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
 from testutils.certs import TEST_CERTS_DIR
+from testutils.utils import run_with_time_limit
 
 
 @pytest.fixture
@@ -967,6 +968,26 @@ def test_parse_rejects_extensions_that_cannot_be_parsed(
 
     assert isinstance(raw_error.value.__cause__, cause)
     assert isinstance(pem_error.value.__cause__, cause)
+
+
+def test_parse_der_certificate_with_long_extension_oid_in_bounded_time() -> None:
+    size = 200_000
+    certificate, _ = _der_chain_with_extension(bytes(size), ca=False, oid='2.5.29.127')
+    # The builder can't encode an OID this long, so replace the OID and value of the extension
+    # with a long OID and an empty value of the same total length.
+    extension = b'\x06\x03\x55\x1d\x7f' + b'\x04\x83' + size.to_bytes(3, 'big') + bytes(size)
+    oid = b'\x2b' + b'\x01' * (size + 2)
+    long_oid = b'\x06\x83' + len(oid).to_bytes(3, 'big') + oid + b'\x04\x00'
+    assert len(long_oid) == len(extension)
+    assert certificate.count(extension) == 1
+    certificate = certificate.replace(extension, long_oid)
+
+    # Takes milliseconds, but most of a minute if the time grows quadratically with the length.
+    with pytest.raises(ParseCertificateError) as error:
+        run_with_time_limit(lambda: parse_der_certificates(certificate))
+
+    # From cryptography, which refuses the OID after pyasn1 has decoded the whole certificate.
+    assert isinstance(error.value.__cause__, ValueError)
 
 
 def test_parse_extensions_does_not_convert_memory_error(mocker: MockerFixture) -> None:
